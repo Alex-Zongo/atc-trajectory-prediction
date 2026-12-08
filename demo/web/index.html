@@ -25,12 +25,12 @@
 </header>
 <div class="toolbar">
   <div class="wrap models" id="models">
-    <label>Semantic belief model <select id="sel-sbm"></select></label>
-    <label>Trajectory predictor <select id="sel-ctp"></select></label>
-    <label class="dyn">Sampler <select id="sel-sampler"></select></label>
-    <label class="dyn">K <input id="sel-k" type="number" min="1" max="48" value="12"></label>
-    <label class="dyn">S <input id="sel-s" type="number" min="1" max="12" value="6"></label>
-    <label class="dyn">Seed <input id="sel-seed" type="number" min="0" max="10000" value="0"></label>
+    <label>Transcript reader <select id="sel-sbm"></select></label>
+    <label>Trajectory model <select id="sel-ctp"></select></label>
+    <label class="dyn">Prediction setting <select id="sel-sampler"></select></label>
+    <label class="dyn">Instructions sampled <input id="sel-k" type="number" min="1" max="48" value="12"></label>
+    <label class="dyn">Trajectories per instruction <input id="sel-s" type="number" min="1" max="12" value="6"></label>
+    <label class="dyn">Random seed <input id="sel-seed" type="number" min="0" max="10000" value="0"></label>
     <label>Display <select id="sel-display">
       <option value="both" selected>Samples and probability regions</option>
       <option value="prob">Probability regions</option>
@@ -39,7 +39,7 @@
     <span id="model-note" class="note"></span>
   </div>
 </div>
-<div class="static-note"><div class="wrap">Static version: every prediction shown here was computed in advance with 12 Euler steps, 12 sampled instructions and 6 trajectories each. To type your own transmissions, edit words and change every setting, <a href="https://github.com/Alex-Zongo/atc-trajectory-prediction#interactive-demo" target="_blank" rel="noopener">run the demo locally</a>.</div></div>
+<div class="static-note"><div class="wrap">These predictions were computed in advance, so the transcripts and settings are fixed. To type your own transmissions, edit words or change settings, <a href="https://github.com/Alex-Zongo/atc-trajectory-prediction#interactive-demo" target="_blank" rel="noopener">run the demo on your computer</a>.</div></div>
 
 <main>
   <section class="view" id="view-live">
@@ -90,8 +90,8 @@
         <h3>Which aircraft is addressed?</h3>
         <p class="note">The model's probability that the selected transmission is for each aircraft; "(sent to)" marks the true recipient.</p>
         <div id="recipients" class="bars"><p class="note">Play the scene or click a transmission.</p></div>
-        <h3>What the model read, for its pick</h3>
-        <p class="note">The instructions sampled from the transcript for the most likely recipient, out of 12.</p>
+        <h3>How the model read the transmission</h3>
+        <p class="note">The instructions it sampled from the transcript for the aircraft it picked, out of 12.</p>
         <div id="live-belief" class="bars"></div>
         <div id="live-scores"></div>
       </div>
@@ -119,7 +119,7 @@
         <details class="howto"><summary>How to read the probability regions</summary>
           <p>At each of +20, +40 and +60 s the model's samples are turned into a density of the aircraft's position. The darker area, with a solid outline, is the smallest area holding half of that probability; the lighter area, dashed, holds 90%. Read them as: if the model is right, the aircraft will be inside the dark area at that time one time in two, and inside the light area nine times in ten.</p>
           <p>A region that splits into separate islands means the transmission supports competing instructions, for example a left turn against "another aircraft, keep flying". Each island's size follows its branch share in the numbered legend. A small region means the model is confident, not that it is right: the open circles show where the aircraft actually was, and the line above says whether it fell inside.</p>
-          <p>The altitude chart uses the same idea over time: the band holds the central 50% and 90% of predicted altitude changes. With the default 12 Euler steps the 90% regions held the flown position about 86% of the time on the synthetic test set, so they are slightly too tight; 32 Heun steps bring this close to 90%.</p>
+          <p>The altitude chart uses the same idea over time: the band holds the central 50% and 90% of predicted altitude changes. With the standard setting, the 90% region contained the actual position about 86% of the time in our tests, so it is slightly too narrow. The fine setting brings this close to 90%.</p>
         </details>
         <p class="note zoomhint">Scroll on a plot to zoom, drag to pan, double-click to reset.</p>
         <div id="try-scores"></div>
@@ -147,8 +147,8 @@
   <section class="view" id="view-about">
     <div class="wrap prose">
       <h2>What this demo runs</h2>
-      <p>A semantic belief model (SBM) reads the transcript, each word's recognizer confidence, the aircraft's own ADS-B callsign and its last 30 s, and returns a distribution over structured instruction representations: whether the transmission addresses this aircraft, and its lateral, vertical and speed instruction. A conditional trajectory predictor (CTP) samples future trajectories under each sampled representation. The composed prediction draws K representations and S trajectories under each.</p>
-      <p>Every model is the first training run of the paper's configuration. The selectors switch to the ablations and to the alternative trajectory representations of the paper's appendices.</p>
+      <p>The transcript reader, a semantic belief model (SBM) in the paper, reads the transcript, each word's recognizer confidence, the aircraft's own ADS-B callsign and its last 30 s, and returns a distribution over structured instruction representations: whether the transmission addresses this aircraft, and its lateral, vertical and speed instruction. The trajectory model, a conditional trajectory predictor (CTP), samples future trajectories under each sampled representation. The full prediction samples 12 instructions and 6 trajectories under each.</p>
+      <p>The selectors switch to simpler or alternative versions of each model, to show what each ingredient contributes: reading callsigns, reading the recent flight path, and how a future trajectory is described.</p>
       <h2>Data</h2>
       <p>Flights are recorded ADS-B tracks from held-out test and validation segments over the San Francisco Bay Area. Transmissions are synthetic, generated from each segment's maneuver with simulated recognition errors. Positions are shown only relative to the aircraft or to the scene centre. No recorded speech is used.</p>
       <h2>Limits</h2>
@@ -156,7 +156,7 @@
         <li>Heading, altitude and speed instructions only. Route, procedure, conditional, takeoff and landing clearances are outside the representation.</li>
         <li>Each transmission is read alone, without earlier clearances or readbacks.</li>
         <li>When the model reads no motion instruction, its prediction is often worse than the ADS-B-only predictor.</li>
-        <li>The predicted spread is narrower than the flown variation with the default sampler; 32 Heun steps bring coverage close to nominal on synthetic data. Not an operational tool.</li>
+        <li>The predicted spread is slightly narrower than real flights vary. The fine prediction setting brings it close to the stated probabilities on synthetic data. Not an operational tool.</li>
       </ul>
       <p class="note">Typed transmissions are processed in memory and not stored.</p>
     </div>

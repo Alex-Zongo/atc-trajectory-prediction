@@ -1,20 +1,21 @@
 """The models the demo can run, first training run (seed 0) of each.
 
 Each entry names a checkpoint in the models directory (runs/v2 locally, /app/models on the
-Space) and says where the paper reports it. Every semantic model can be paired with every
+Space), a plain-language label and note shown in the demo, and where the paper reports it
+(kept for reference, not shown). Every semantic model can be paired with every
 trajectory model that reads a structured representation; the ADS-B-only and the
 transcript-conditioned predictors read no representation and run as references.
 """
 
 SBM = {
-    "final": {"file": "sbm_jacktol_ho_s0.pt", "label": "Final SBM (contrast + handoff)",
-                  "note": "The SBM of the main results: trained on the contrast data, fine-tuned on the handoff data.",
+    "final": {"file": "sbm_jacktol_ho_s0.pt", "label": "Main model",
+                  "note": "The model behind all the main results. It checks the callsign it hears against the aircraft's own, and recognizes handoffs as messages without a maneuver.",
                   "where": "Sections VI.A to VI.F"},
     "contrast": {"file": "sbm_jacktol_cs_s0.pt", "label": "Contrast SBM",
                      "note": "Trained on the contrast data, before the handoff fine-tuning.",
                      "where": "Section VI.C"},
-    "initial": {"file": "sbm_jacktol_anyorder_s0.pt", "label": "Initial SBM",
-                    "note": "Trained on the initial data only, without callsign contrast. Used by the ablations.",
+    "initial": {"file": "sbm_jacktol_anyorder_s0.pt", "label": "Without callsign training",
+                    "note": "An earlier version that never learned to compare callsigns, so an instruction meant for another aircraft fools it more easily.",
                     "where": "Section VI.E, Appendices I and J"},
     "independent": {"file": "sbm_jacktol_independent_s0.pt", "label": "Independent fields",
                         "note": "Ablation: the four fields are predicted independently.",
@@ -23,31 +24,31 @@ SBM = {
                     "note": "Ablation: a mixture over joint field values. No beam search; the most probable "
                          "representation is the most frequent of 48 draws.",
                     "where": "Table 6"},
-    "no_history": {"file": "sbm_jacktol_nohist_s0.pt", "label": "Without aircraft history",
-                       "note": "Ablation: the SBM reads the transcript and callsign only.",
+    "no_history": {"file": "sbm_jacktol_nohist_s0.pt", "label": "Ignores the recent flight path",
+                       "note": "Reads only the transcript and the callsign, not the last 30 s of flight. Shows how much the flight path helps to read a garbled transcript.",
                        "where": "Table 6"},
 }
 
 # kind: "ctp" (flow, also the category and primitive flows), "mdn" (mixture density)
 CTP = {
-    "flow_pca": {"file": "ctp_basis_atoms_zfix_s0.pt", "kind": "ctp", "label": "Flow on 18 PCA coefficients",
-                     "note": "The CTP of the main results.", "where": "Sections VI.A to VI.F"},
+    "flow_pca": {"file": "ctp_basis_atoms_zfix_s0.pt", "kind": "ctp", "label": "Main model",
+                     "note": "The model behind all the main results. It builds each future from 18 trajectory shapes learned from real flights.", "where": "Sections VI.A to VI.F"},
     "flow_pca_earlier": {"file": "ctp_basis_atoms_s0.pt", "kind": "ctp",
                              "label": "Flow on PCA, earlier training labels",
                              "note": "Reference for the per-second velocity variant, which uses the same labels.",
                              "where": "Table 6 (2,000-segment group)"},
     "flow_velocities": {"file": "ctp_steps_atoms_s0.pt", "kind": "ctp", "label": "Flow on 180 per-second velocities",
                             "note": "Representation ablation, earlier training labels.", "where": "Table 6"},
-    "flow_sine": {"file": "ctp_sine_atoms_s0.pt", "kind": "ctp", "label": "Flow on a sine basis",
-                      "note": "Basis ablation: quarter-wave sines with the PCA's number of functions.",
+    "flow_sine": {"file": "ctp_sine_atoms_s0.pt", "kind": "ctp", "label": "Fixed sine-wave shapes",
+                      "note": "The same model, but with mathematical waves instead of shapes learned from flights.",
                       "where": "Table 6, Appendix J"},
-    "mixture_pca": {"file": "anchors_atoms_zfix_s0.pt", "kind": "mdn", "label": "Mixture density on PCA",
-                        "note": "Eight Gaussian components offset from k-means anchors (MultiPath).",
+    "mixture_pca": {"file": "anchors_atoms_zfix_s0.pt", "kind": "mdn", "label": "Mixture of typical futures",
+                        "note": "Draws each future from a few weighted groups of typical futures instead of a flow. Similar accuracy, better-calibrated spread, less flexible.",
                         "where": "Section VI.D, Appendix C.2"},
     "mixture_sine": {"file": "anchors_sine_atoms_s0.pt", "kind": "mdn", "label": "Mixture density on a sine basis",
                          "note": "Mixture-density head on the sine basis.", "where": "Appendix J"},
-    "clusters_cond": {"file": "kindctp_joint_atoms_s0.pt", "kind": "ctp", "label": "Trajectory clusters, conditioned flow",
-                          "note": "Eight trajectory clusters predicted first, then condition the PCA flow.",
+    "clusters_cond": {"file": "kindctp_joint_atoms_s0.pt", "kind": "ctp", "label": "Picks a maneuver type first",
+                          "note": "Chooses one of eight maneuver types, then draws the details. Easier to read, slightly less accurate.",
                           "where": "Table 12"},
     "categories_cond": {"file": "kindctp_axis_atoms_s0.pt", "kind": "ctp", "label": "Separate motion categories, conditioned flow",
                             "note": "Track, altitude and speed categories predicted in sequence, then condition the flow.",
@@ -60,8 +61,8 @@ CTP = {
                       "where": "Table 12"},
     "prim_turn_categories": {"file": "prim_axis_atoms_s0.pt", "kind": "ctp", "label": "Primitives (turn rate), separate categories",
                                  "note": "Primitive profiles conditioned on per-axis categories.", "where": "Table 12"},
-    "prim_bank": {"file": "prim_v3_atoms_s0.pt", "kind": "ctp", "label": "Primitives (bank angle), clusters",
-                      "note": "Bank-angle profile converted to turn rate with g tan(phi) / V.", "where": "Table 12"},
+    "prim_bank": {"file": "prim_v3_atoms_s0.pt", "kind": "ctp", "label": "Physical maneuver parameters",
+                      "note": "Describes each future by its delay, bank angle, climb rate and level-off, then flies them with a simple aircraft model.", "where": "Table 12"},
     "prim_bank_sampled": {"file": "prim_v3ss_atoms_s0.pt", "kind": "ctp", "label": "Primitives (bank angle), sampled categories in training",
                               "note": "Some training categories replaced by the classifier's own draws.", "where": "Table 12 (dagger)"},
     "prim_bank_aux": {"file": "prim_v3ro_atoms_s0.pt", "kind": "ctp", "label": "Primitives (bank angle), auxiliary loss only",
@@ -79,8 +80,8 @@ REFERENCE = {
 }
 
 SAMPLERS = {
-    "euler12": {"method": "euler", "nfe": 12, "label": "12 Euler steps (default)"},
-    "heun32": {"method": "heun", "nfe": 32, "label": "32 Heun steps (63 evaluations)"},
+    "euler12": {"method": "euler", "nfe": 12, "label": "Standard"},
+    "heun32": {"method": "heun", "nfe": 32, "label": "Fine: about 5× slower, better-calibrated spread"},
     "euler4": {"method": "euler", "nfe": 4, "label": "4 Euler steps (fast, coarse)"},
 }
 

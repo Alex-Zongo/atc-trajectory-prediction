@@ -72,7 +72,7 @@ async function staticApi(path, body) {
   }
   if (path === "/api/scene") {
     if (body._tx === undefined || body._tx >= scene().transmissions.length) throw new Error("Typed transmissions need the model service: run the demo locally.");
-    if (body.sbm !== "final" || body.ctp !== "flow_pca") toast("The live sector in the static version uses the main models (final SBM, PCA flow).");
+    if (body.sbm !== "final" || body.ctp !== "flow_pca") toast("The live sector in the static version uses the main models (the main transcript reader and trajectory model).");
     return getJSON(`data/scene/${body._scene}/${body._tx}_${body.routing ? 1 : 0}.json`);
   }
   throw new Error(`unknown request ${path}`);
@@ -335,7 +335,7 @@ function setupModels() {
 }
 function note() {
   const a = S.variants.sbm[S.sel.sbm], b = S.variants.ctp[S.sel.ctp];
-  $("model-note").textContent = `${a.note} (${a.where}) · ${b.note} (${b.where})`;
+  $("model-note").textContent = `Transcript reader: ${a.note} Trajectory model: ${b.note}`;
 }
 
 /* ------------------------------------------------------------------ live sector */
@@ -664,7 +664,7 @@ function loadCase(i, msg) {
   S.tr.variant = m.variant;
   const w = win(c.window);
   $("case-ac").textContent = `${w.callsign} · track ${fmt(w.trk_deg)}°, ${fmt(w.alt_ft)} ft, ${fmt(w.gs_kt)} kt · semantic label of this flight segment: ${w.label}`;
-  $("msg-variants").innerHTML = w.messages.map((x, j) => `<button type="button" data-j="${j}" class="${x.row === m.row ? "on" : ""}" title="${esc(x.said)}">${esc({own: "Own instruction", maintain: "Maintain", own_other: "No motion", other: "Another aircraft", swap: "Callsign contrast"}[x.variant] || x.variant)}</button>`).join("") + (c.message.row !== undefined && !w.messages.some((x) => x.row === c.message.row) ? '<button type="button" data-j="-1" class="on">Case transcript</button>' : "");
+  $("msg-variants").innerHTML = w.messages.map((x, j) => `<button type="button" data-j="${j}" class="${x.row === m.row ? "on" : ""}" title="${esc(x.said)}">${esc({own: "Own instruction", maintain: "Maintain", own_other: "No motion", other: "Another aircraft", swap: "Similar callsign"}[x.variant] || x.variant)}</button>`).join("") + (c.message.row !== undefined && !w.messages.some((x) => x.row === c.message.row) ? '<button type="button" data-j="-1" class="on">Case transcript</button>' : "");
   for (const b of $("msg-variants").querySelectorAll("button")) b.addEventListener("click", () => { const j = +b.dataset.j; loadCase(i, j < 0 ? c.message : w.messages[j]); });
   S.tr.unknown = [];
   editor();
@@ -674,7 +674,7 @@ function editor() {
   const unk = new Set(S.tr.unknown);
   $("editor").innerHTML = S.tr.words.map((w, i) => {
     const c = w.c == null ? 1 : w.c;
-    return `<button type="button" class="word ${unk.has(w.w.toLowerCase()) ? "unk" : ""}" data-i="${i}" style="background:color-mix(in srgb, var(--am) ${Math.round((1 - c) * 60)}%, var(--bg))" title="confidence ${c.toFixed(2)}${unk.has(w.w.toLowerCase()) ? ", outside the SBM vocabulary" : ""}">${esc(w.w)}</button>`;
+    return `<button type="button" class="word ${unk.has(w.w.toLowerCase()) ? "unk" : ""}" data-i="${i}" style="background:color-mix(in srgb, var(--am) ${Math.round((1 - c) * 60)}%, var(--bg))" title="confidence ${c.toFixed(2)}${unk.has(w.w.toLowerCase()) ? ", a word the model never saw in training" : ""}">${esc(w.w)}</button>`;
   }).join("") || '<span class="note">Empty transmission.</span>';
   for (const b of $("editor").querySelectorAll(".word")) b.addEventListener("click", (ev) => {
     if (STATIC) { toast("The transcript is fixed in the static version: run the demo locally to edit it."); return; }
@@ -814,11 +814,11 @@ function drawTry() {
   plotPrediction("try-plan", "try-alt", res, null, "try-cov", "try-branches");
   $("try-scores").innerHTML = scoreTable(res);
   bars("try-readings", res.readings.map((r) => ({label: r.text, p: r.p})));
-  if (!res.readings_exact) $("try-readings").insertAdjacentHTML("beforeend", '<p class="note">This SBM has no beam search: frequencies of 48 draws.</p>');
+  if (!res.readings_exact) $("try-readings").insertAdjacentHTML("beforeend", '<p class="note">Approximate: shares among 48 samples.</p>');
   bars("try-status", [["own_motion", "this aircraft, motion instruction"], ["own_other", "this aircraft, no motion instruction"], ["other", "another aircraft"]].map(([k, l]) => ({label: l, p: res.status[k]})));
   const K = res.samples.reduce((s, g) => s + g.n, 0);
   bars("try-samples", res.samples.map((g) => ({label: g.text, p: g.n / K, text: `${g.n}/${K}`})));
-  $("try-info").textContent = `${res.input.n_tokens} tokens${res.input.n_unknown ? `, ${res.input.n_unknown} outside this SBM's vocabulary (${res.input.unknown.join(", ")})` : ""}${STATIC ? "" : ` · ${res.ms} ms`}`;
+  $("try-info").textContent = `${res.input.n_tokens} tokens${res.input.n_unknown ? `, ${res.input.n_unknown} words the model never saw in training (${res.input.unknown.join(", ")})` : ""}${STATIC ? "" : ` · ${res.ms} ms`}`;
 }
 
 /* ------------------------------------------------------------------ compare */
@@ -827,7 +827,7 @@ function cmpSetup() {
   const opts = (t, val) => Object.entries(t).map(([k, e]) => `<option value="${esc(k)}" ${k === val ? "selected" : ""}>${esc(e.label || e)}</option>`).join("");
   S.cmp.a = {sbm: "final", ctp: "flow_pca", sampler: "euler12"};
   S.cmp.b = {sbm: "final", ctp: v.ctp.mixture_pca ? "mixture_pca" : Object.keys(v.ctp)[1], sampler: "euler12"};
-  $("cmp").innerHTML = ["a", "b"].map((s) => `<div class="panel"><div class="cmp-sel"><select id="cmp-${s}-sbm" aria-label="SBM">${opts(v.sbm, S.cmp[s].sbm)}</select><select id="cmp-${s}-ctp" aria-label="Trajectory predictor">${opts(v.ctp, S.cmp[s].ctp)}</select><select id="cmp-${s}-sampler" aria-label="Sampler">${opts(v.samplers, S.cmp[s].sampler)}</select></div><div class="figrow"><div class="fig"><svg id="cmp-${s}-plan" data-zoom="cmp-plan"></svg></div><div class="fig"><svg id="cmp-${s}-alt" data-zoom="cmp-alt"></svg></div></div><div class="branches" id="cmp-${s}-branches"></div><p class="legend" id="cmp-${s}-cov"></p><div id="cmp-${s}-scores"></div></div>`).join("");
+  $("cmp").innerHTML = ["a", "b"].map((s) => `<div class="panel"><div class="cmp-sel"><select id="cmp-${s}-sbm" aria-label="Transcript reader">${opts(v.sbm, S.cmp[s].sbm)}</select><select id="cmp-${s}-ctp" aria-label="Trajectory model">${opts(v.ctp, S.cmp[s].ctp)}</select><select id="cmp-${s}-sampler" aria-label="Prediction setting">${opts(v.samplers, S.cmp[s].sampler)}</select></div><div class="figrow"><div class="fig"><svg id="cmp-${s}-plan" data-zoom="cmp-plan"></svg></div><div class="fig"><svg id="cmp-${s}-alt" data-zoom="cmp-alt"></svg></div></div><div class="branches" id="cmp-${s}-branches"></div><p class="legend" id="cmp-${s}-cov"></p><div id="cmp-${s}-scores"></div></div>`).join("");
   for (const s of ["a", "b"]) for (const k of ["sbm", "ctp", "sampler"]) $(`cmp-${s}-${k}`).addEventListener("change", () => { S.cmp[s][k] = $(`cmp-${s}-${k}`).value; runCmp(); });
   for (const s of ["a", "b"]) { enableZoom($(`cmp-${s}-plan`), drawCmp); enableZoom($(`cmp-${s}-alt`), drawCmp); }
 }
