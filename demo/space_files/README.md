@@ -1,5 +1,5 @@
 ---
-title: Aircraft trajectory prediction from ADS-B and ATC transcripts
+title: Flow-matching trajectory prediction from ATC transcription
 emoji: ✈️
 colorFrom: blue
 colorTo: indigo
@@ -10,7 +10,7 @@ license: mit
 short_description: Predict 60 s of flight from ADS-B and a noisy ATC transcript
 ---
 
-# Aircraft trajectory prediction from ADS-B and imperfect ATC transcripts
+# Generative aircraft trajectory prediction with flow matching conditioned on air traffic control transcription
 
 Interactive demo of a semantic belief model (SBM) and a conditional trajectory predictor
 (CTP). The SBM reads a controller transcript with word confidences, the aircraft's own

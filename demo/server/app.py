@@ -36,7 +36,7 @@ if not (BUNDLE / "windows.npz").exists():
                      " (or build it with demo/build_bundle.py)")
 engine = Engine(BUNDLE, MODELS)
 lock = threading.Lock()                 # one model call at a time on a small CPU
-app = FastAPI(title="Aircraft trajectory prediction from ADS-B and imperfect ATC transcripts: demo", docs_url="/api/docs")
+app = FastAPI(title="Generative aircraft trajectory prediction with flow matching conditioned on air traffic control transcription: demo", docs_url="/api/docs")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"],
                    allow_headers=["*"])
 

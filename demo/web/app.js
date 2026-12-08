@@ -33,6 +33,27 @@ function toast(msg) {
 
 const STATIC = document.body.classList.contains("static");
 const DEFAULTS_STATIC = {sampler: "euler12", K: 12, S: 6, seed: 0};
+/* embedded in a page (the project page): take the page's theme, background and font, show no
+   inner scroll bar, and tell the page how tall the content is so that it can size the frame */
+const EMBED = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+if (EMBED) {
+  document.body.classList.add("embedded");
+  const sync = () => {
+    try {
+      const pd = parent.document;
+      document.documentElement.dataset.theme = pd.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+      const cs = getComputedStyle(pd.body);
+      if (cs.backgroundColor && !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor)) document.documentElement.style.setProperty("--bg", cs.backgroundColor);
+      document.body.style.fontFamily = cs.fontFamily;
+    } catch (e) { /* a page on another origin: keep the demo's own look */ }
+  };
+  sync();
+  try { new MutationObserver(sync).observe(parent.document.documentElement, {attributes: true, attributeFilter: ["data-theme"]}); } catch (e) { /* another origin */ }
+  const post = () => parent.postMessage({type: "atc-demo-height", height: Math.ceil(document.documentElement.scrollHeight)}, "*");
+  new ResizeObserver(post).observe(document.body);
+  window.addEventListener("load", post);
+  for (const h of document.querySelectorAll(".zoomhint")) h.textContent = "Ctrl or ⌘ + scroll (or pinch) to zoom, drag to pan, double-click to return to the automatic view.";
+}
 async function getJSON(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`not available in the static version (${url})`);
@@ -112,7 +133,7 @@ function redraw(key) {
   cancelAnimationFrame(zoomFrame);
   zoomFrame = requestAnimationFrame(() => { const fn = REDRAW[key]; if (fn) fn(); });
 }
-function enableZoom(svg, fn) {
+function enableZoom(svg, fn, hooks = {}) {
   const key = zkey(svg);
   REDRAW[key] = fn;
   svg.style.touchAction = "none";
@@ -120,7 +141,9 @@ function enableZoom(svg, fn) {
   svg.addEventListener("wheel", (e) => {
     const f = svg._f;
     if (!f) return;
+    if (EMBED && !(e.ctrlKey || e.metaKey)) return;          // let the page scroll
     e.preventDefault();
+    if (hooks.manual) hooks.manual();
     const r = svg.getBoundingClientRect(), mx = f.ix(e.clientX - r.left), my = f.iy(e.clientY - r.top);
     const k = Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * 0.004);
     ZOOM[key] = [mx + (f.x0 - mx) * k, mx + (f.x1 - mx) * k, my + (f.y0 - my) * k, my + (f.y1 - my) * k];
@@ -136,6 +159,8 @@ function enableZoom(svg, fn) {
   });
   svg.addEventListener("pointermove", (e) => {
     if (!drag) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) { drag.moved = true; if (hooks.manual) hooks.manual(); }
+    if (!drag.moved) return;
     const dx = drag.f.ix(e.clientX) - drag.f.ix(drag.x), dy = drag.f.iy(e.clientY) - drag.f.iy(drag.y);
     ZOOM[key] = [drag.b[0] - dx, drag.b[1] - dx, drag.b[2] - dy, drag.b[3] - dy];
     redraw(key);
@@ -143,7 +168,7 @@ function enableZoom(svg, fn) {
   const end = () => { drag = null; svg.style.cursor = "grab"; };
   svg.addEventListener("pointerup", end);
   svg.addEventListener("pointercancel", end);
-  svg.addEventListener("dblclick", () => { delete ZOOM[key]; redraw(key); });
+  svg.addEventListener("dblclick", () => { delete ZOOM[key]; if (hooks.reset) hooks.reset(); redraw(key); });
 }
 function resetZoom(...keys) { for (const k of keys) delete ZOOM[k]; }
 function axes(svg, f, xl, yl, narrow) {
@@ -325,24 +350,45 @@ function sceneSetup() {
     $("scene-sel").value = S.live.scene;
     S.live.results = {}; S.live.cur = null; S.live.extra = [];
     resetZoom("live-map");
+    cancelAnimationFrame(S.live.camRaf);
+    S.live.cam = null;
     const ts = scene().aircraft.map((a) => a.t);
     S.live.tmin = Math.min(...ts) - 30; S.live.tmax = Math.max(...ts) + 60;
     $("clock-range").min = S.live.tmin; $("clock-range").max = S.live.tmax;
     $("custom-for").innerHTML = '<option value="">not specified</option>' + scene().aircraft.map((a) => `<option value="${a.window}">${esc(win(a.window).callsign)}</option>`).join("");
     renderLive(); liveSide();
-    /* open mid-use: the first transmission addressed to an aircraft in the scene, already run */
-    const all = txs(), first = all.findIndex((x) => x.recipient != null);
-    setClock(first >= 0 ? all[first].t + 20 : S.live.tmin);
-    if (first >= 0) process(first);
+    restart();
   };
-  enableZoom($("live-map"), renderLive);
+  S.live.go = go;
+  S.live.follow = true;
+  enableZoom($("live-map"), renderLive, {
+    manual: () => { if (S.live.follow) { S.live.follow = false; $("live-follow").checked = false; } },
+    reset: () => { S.live.follow = true; $("live-follow").checked = true; S.live.cam = null; aimCurrent(); },
+  });
+  $("live-follow").addEventListener("change", () => {
+    S.live.follow = $("live-follow").checked;
+    if (S.live.follow) { resetZoom("live-map"); aimCurrent(); }
+    else { if (S.live.cam) ZOOM["live-map"] = S.live.cam.slice(); renderLive(); }
+  });
+  /* play only while the map is on screen, and resume when it comes back */
+  new IntersectionObserver((es) => {
+    for (const e of es) {
+      S.live.visible = e.isIntersecting;
+      if (!e.isIntersecting && S.live.playing) { pause(); S.live.resume = true; }
+      else if (e.isIntersecting && S.live.resume && view() === "live") { S.live.resume = false; play(); }
+    }
+  }, {threshold: 0.25}).observe($("live-map"));
   $("scene-sel").addEventListener("change", () => go(+$("scene-sel").value));
   $("scene-prev").addEventListener("click", () => go(S.live.scene - 1));
   $("scene-next").addEventListener("click", () => go(S.live.scene + 1));
   for (const id of ["live-norm", "live-route"]) $(id).addEventListener("change", () => { S.live.results = {}; S.live.cur = null; renderLive(); liveSide(); });
-  $("live-fans").addEventListener("change", renderLive);
   $("live-adsb").addEventListener("change", () => { renderLive(); liveSide(); });
-  $("clock-play").addEventListener("click", () => { S.live.playing = !S.live.playing; $("clock-play").textContent = S.live.playing ? "Pause" : "Play"; if (S.live.playing) { if (S.live.t >= S.live.tmax) setClock(S.live.tmin); S.live.last = performance.now(); requestAnimationFrame(tick); } });
+  $("clock-play").addEventListener("click", () => {
+    S.live.resume = false;
+    if (S.live.playing) pause();
+    else if (S.live.t >= S.live.tmax) restart();
+    else play();
+  });
   $("clock-range").addEventListener("input", () => setClock(+$("clock-range").value));
   $("custom-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -361,6 +407,68 @@ function sceneSetup() {
   go(0);
 }
 
+function play() {
+  if (S.live.playing) return;
+  S.live.playing = true;
+  $("clock-play").textContent = "Pause";
+  S.live.last = performance.now();
+  requestAnimationFrame(tick);
+}
+function pause(label = "Play") { S.live.playing = false; $("clock-play").textContent = label; }
+function restart() {
+  /* replay the scene from just before its first transmission, from the automatic view */
+  pause();
+  S.live.results = {}; S.live.cur = null;
+  cancelAnimationFrame(S.live.camRaf);
+  S.live.cam = null;
+  if (S.live.follow) resetZoom("live-map");
+  const first = Math.min(...scene().transmissions.map((x) => x.t));
+  setClock(isFinite(first) ? Math.max(S.live.tmin, first - 6) : S.live.tmin);
+  renderLive(); liveSide();
+  if (view() === "live" && S.live.visible !== false) play();
+  else S.live.resume = true;
+}
+function sceneBounds() {
+  let xs = [], ys = [];
+  for (const a of scene().aircraft) {
+    const p0 = a.hist_km[a.hist_km.length - 1];
+    for (const p of a.hist_km) { xs.push(p[0]); ys.push(p[1]); }
+    for (const p of win(a.window).flown_m) { xs.push(p0[0] + p[0] / 1000); ys.push(p0[1] + p[1] / 1000); }
+  }
+  const padk = 3;
+  return [Math.min(...xs) - padk, Math.max(...xs) + padk, Math.min(...ys) - padk, Math.max(...ys) + padk];
+}
+function focusBounds(res) {
+  /* the addressed aircraft: its recent path, its predicted fan and the path it flew */
+  if (!res || res === "pending") return sceneBounds();
+  const top = [...res.aircraft].sort((x, y) => y.p_addressed - x.p_addressed)[0];
+  if (!top || top.p_addressed < 0.5) return sceneBounds();
+  const a = scene().aircraft.find((x) => x.window === top.window);
+  if (!a) return sceneBounds();
+  const p0 = a.hist_km[a.hist_km.length - 1], pts = a.hist_km.map((p) => [p[0], p[1]]);
+  for (const p of win(a.window).flown_m) pts.push([p0[0] + p[0] / 1000, p0[1] + p[1] / 1000]);
+  for (const t of top.tracks) for (const p of t) pts.push([p0[0] + p[0] / 1000, p0[1] + p[1] / 1000]);
+  const q = (v, k) => { const z = v.slice().sort((m, n) => m - n); return z[Math.round(k * (z.length - 1))]; };
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x0 = q(xs, 0.02), x1 = q(xs, 0.98), y0 = q(ys, 0.02), y1 = q(ys, 0.98);
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, h = Math.max(3, (x1 - x0) / 2 + 1.2, (y1 - y0) / 2 + 1.2);
+  return [cx - h, cx + h, cy - h, cy + h];
+}
+function aimCamera(b) {
+  if (!S.live.follow) return;
+  const from = S.live.cam || sceneBounds();
+  const dur = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 900, t0 = performance.now();
+  cancelAnimationFrame(S.live.camRaf);
+  const step = (now) => {
+    const k = dur ? Math.min(1, (now - t0) / dur) : 1, e = k < 0.5 ? 4 * k ** 3 : 1 - ((-2 * k + 2) ** 3) / 2;
+    S.live.cam = from.map((v, i) => v + (b[i] - v) * e);
+    renderLive();
+    if (k < 1) S.live.camRaf = requestAnimationFrame(step);
+  };
+  S.live.camRaf = requestAnimationFrame(step);
+}
+function aimCurrent() { aimCamera(focusBounds(S.live.results[S.live.cur])); }
+
 function setClock(t) {
   S.live.t = Math.max(S.live.tmin, Math.min(S.live.tmax, t));
   $("clock-range").value = S.live.t;
@@ -376,7 +484,7 @@ function tick(now) {
   const prev = S.live.t;
   setClock(prev + dt);
   txs().forEach((tx, i) => { if (!tx.custom && tx.t > prev && tx.t <= S.live.t && !S.live.results[i]) process(i); });
-  if (S.live.t >= S.live.tmax) { S.live.playing = false; $("clock-play").textContent = "Play"; return; }
+  if (S.live.t >= S.live.tmax) { pause("Replay"); return; }
   requestAnimationFrame(tick);
 }
 
@@ -388,6 +496,7 @@ async function process(i) {
     const res = await api("/api/scene", {...sel(), windows: scene().aircraft.map((a) => a.window), words: tx.message.words,
       mode: $("live-norm").checked ? "normalized" : "independent", routing: $("live-route").checked, adsb: true, _tx: i, _scene: S.live.scene});
     S.live.results[i] = res; S.live.cur = i;
+    if (S.live.follow) aimCamera(focusBounds(res));
     $("live-lat").textContent = STATIC ? "precomputed" : `last prediction ${res.ms} ms for ${res.aircraft.length} aircraft`;
   } catch (e) {
     delete S.live.results[i];
@@ -412,14 +521,7 @@ function renderLive() {
   if (!S.data || !svg) return;
   clear(svg);
   const sc = scene();
-  let xs = [], ys = [];
-  for (const a of sc.aircraft) {
-    const p0 = a.hist_km[a.hist_km.length - 1];
-    for (const p of a.hist_km) { xs.push(p[0]); ys.push(p[1]); }
-    for (const p of win(a.window).flown_m) { xs.push(p0[0] + p[0] / 1000); ys.push(p0[1] + p[1] / 1000); }
-  }
-  const padk = 3;
-  const f = frame(svg, [Math.min(...xs) - padk, Math.max(...xs) + padk, Math.min(...ys) - padk, Math.max(...ys) + padk], true);
+  const f = frame(svg, (S.live.follow && S.live.cam) || sceneBounds(), true);
   S.live.f = f;
   axes(svg, f, "east (km)", "north (km)", f.W < 520);
   const clip = el("clipPath", {id: "mapclip"}, el("defs", {}, svg));
@@ -429,17 +531,15 @@ function renderLive() {
   const mode = displayMode();
   let cov = null, covWho = null, shown = false;
   if (res && res !== "pending") {
-    const all = $("live-fans").checked;
     const top = [...res.aircraft].sort((x, y) => y.p_addressed - x.p_addressed)[0];
     for (const r of res.aircraft) {
       const a = sc.aircraft.find((x) => x.window === r.window);
       if (!a) continue;
       const addressed = r.p_addressed >= 0.5;
-      if (!addressed && !all) continue;
       const p0 = a.hist_km[a.hist_km.length - 1];
       const km = (p) => [p0[0] + p[0] / 1000, p0[1] + p[1] / 1000];
       const color = addressed ? "#1240e0" : "#a8b3c7";
-      if ($("live-adsb").checked && r.adsb_only) {
+      if ($("live-adsb").checked && r.adsb_only && addressed) {
         for (const k of pick(r.adsb_only.tracks.length, 24)) {
           line(fans, f, r.adsb_only.tracks[k].map(km), {stroke: "#6b7280", "stroke-opacity": 0.55, "stroke-width": 1, "stroke-dasharray": "4 3"});
         }
@@ -449,7 +549,7 @@ function renderLive() {
           line(fans, f, r.tracks[k].map(km), {stroke: color, "stroke-opacity": mode === "both" ? (addressed ? 0.2 : 0.15) : (addressed ? 0.35 : 0.25), "stroke-width": 1.2});
         }
       }
-      if (mode !== "samples") {
+      if (mode !== "samples" && addressed) {
         const flown = win(a.window).flown_m;
         const c = LEADS.map((L) => drawRegions(fans, f, r.tracks.map((t) => km(t[L.i])), color, km(flown[L.i]), r.tracks, L.t));
         if (r === top) { cov = c; covWho = r.callsign; }
@@ -498,30 +598,32 @@ function liveSide() {
   $("feed").innerHTML = order.map(([tx, i]) => {
     const r = S.live.results[i];
     const words = tx.message.words.map((w) => w.w).join(" ");
-    const who = tx.custom ? (tx.recipient == null ? "typed, recipient not specified" : `typed, meant for ${win(tx.recipient).callsign}`)
-      : (tx.recipient == null ? "for an aircraft outside the scene" : `for ${win(tx.recipient).callsign}`);
-    let out = "";
-    if (r === "pending") out = "running…";
+    const sent = tx.custom ? (tx.recipient == null ? "typed, recipient not given" : `typed for ${win(tx.recipient).callsign}`)
+      : (tx.recipient == null ? "sent to an aircraft outside the scene" : `sent to ${win(tx.recipient).callsign}`);
+    let pickTxt = "", mark = "";
+    if (r === "pending") pickTxt = "the model is reading it…";
     else if (r) {
       const top = [...r.aircraft].sort((a, b) => b.p_addressed - a.p_addressed)[0];
-      out = `model: ${top.p_addressed >= 0.5 ? top.callsign + " " + fmt(100 * top.p_addressed) + "%" : "no aircraft above 50%"}`;
+      const picked = top.p_addressed >= 0.5 ? top.window : null;
+      pickTxt = `model's pick: ${picked != null ? `${top.callsign} (${fmt(100 * top.p_addressed)} %)` : "none of these aircraft"}`;
+      if (!tx.custom || tx.recipient != null) mark = picked === (tx.recipient ?? null) ? '<span class="ok"> ✓</span>' : '<span class="no"> ✗</span>';
     }
-    return `<li data-i="${i}" class="${r && r !== "pending" ? "done" : ""} ${S.live.cur === i ? "cur" : ""}"><span class="t">${tx.t >= 0 ? "+" : ""}${fmt(tx.t, 0)} s</span><span class="txt">${esc(words)}</span><span class="res">${esc(who)}${out ? " · " + esc(out) : ""}</span></li>`;
+    return `<li data-i="${i}" class="${r && r !== "pending" ? "done" : ""} ${S.live.cur === i ? "cur" : ""}"><span class="t">${tx.t >= 0 ? "+" : ""}${fmt(tx.t, 0)} s</span><span class="txt">${esc(words)}</span><span class="who">${esc(sent)}${pickTxt ? " · " + esc(pickTxt) : ""}${mark}</span></li>`;
   }).join("");
   for (const li of $("feed").querySelectorAll("li")) li.addEventListener("click", () => {
     const i = +li.dataset.i, tx = all[i];
     setClock(tx.t);
-    if (S.live.results[i] && S.live.results[i] !== "pending") { S.live.cur = i; renderLive(); liveSide(); } else process(i);
+    if (S.live.results[i] && S.live.results[i] !== "pending") { S.live.cur = i; liveSide(); if (S.live.follow) aimCamera(focusBounds(S.live.results[i])); else renderLive(); } else process(i);
   });
   const res = S.live.results[S.live.cur];
   if (!res || res === "pending") {
-    $("recipients").innerHTML = '<p class="note">Play the scene or click a transmission.</p>';
+    $("recipients").innerHTML = '<p class="note">The scene plays by itself: the first transmission arrives in a few seconds.</p>';
     $("live-belief").innerHTML = ""; $("live-scores").innerHTML = "";
     return;
   }
   const tx = all[S.live.cur];
-  const rows = [...res.aircraft].sort((a, b) => b.p_addressed - a.p_addressed).map((a) => ({label: a.callsign + (tx.recipient === a.window ? "  (addressed)" : ""), p: a.p_addressed}));
-  if (res.p_outside != null) rows.push({label: "an aircraft outside the scene" + (tx.recipient == null && !tx.custom ? "  (addressed)" : ""), p: res.p_outside, alt: true});
+  const rows = [...res.aircraft].sort((a, b) => b.p_addressed - a.p_addressed).map((a) => ({label: a.callsign + (tx.recipient === a.window ? "  (sent to)" : ""), p: a.p_addressed}));
+  if (res.p_outside != null) rows.push({label: "an aircraft outside the scene" + (tx.recipient == null && !tx.custom ? "  (sent to)" : ""), p: res.p_outside, alt: true});
   else rows.push({label: "each aircraft judged alone: the shares need not sum to 100%", p: 0, text: ""});
   bars("recipients", rows, true);
   const top = [...res.aircraft].sort((a, b) => b.p_addressed - a.p_addressed)[0];
@@ -756,7 +858,8 @@ function show() {
   for (const s of document.querySelectorAll(".view")) s.classList.toggle("on", s.id === `view-${v}`);
   for (const a of document.querySelectorAll(".tabs a")) a.classList.toggle("on", a.dataset.view === v);
   if (!S.data) return;
-  if (v === "live") { renderLive(); }
+  if (v === "live") { renderLive(); if (S.live.resume && S.live.visible !== false) { S.live.resume = false; play(); } }
+  else if (S.live.playing) { pause(); S.live.resume = true; }
   if (v === "try") { if (S.tr.res) drawTry(); else runTry(); }
   if (v === "compare") runCmp();
 }

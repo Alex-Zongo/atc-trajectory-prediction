@@ -12,7 +12,7 @@
 <header class="head">
   <div class="wrap top">
     <div>
-      <h1>Aircraft trajectory prediction from ADS-B and imperfect ATC transcripts</h1>
+      <h1>Generative aircraft trajectory prediction with flow matching conditioned on air traffic control transcription</h1>
       <p class="sub">ADS-B history and an imperfect controller transcript in, 60 s of predicted flight out. Synthetic transmissions on held-out recorded flights.</p>
     </div>
     <nav class="tabs" aria-label="Views">
@@ -50,7 +50,7 @@
       <label class="chk dyn"><input id="live-norm" type="checkbox" checked> Identify the recipient across aircraft</label>
       <label class="chk"><input id="live-route" type="checkbox"> ADS-B-only routing for no-motion samples</label>
       <label class="chk"><input id="live-adsb" type="checkbox" checked> ADS-B-only prediction</label>
-      <label class="chk"><input id="live-fans" type="checkbox"> Fans for every aircraft</label>
+      <label class="chk"><input id="live-follow" type="checkbox" checked> Follow the addressed aircraft</label>
     </div>
     <div class="wrap grid2">
       <div class="panel">
@@ -59,16 +59,25 @@
           <button id="clock-play" type="button">Play</button>
           <select id="clock-speed" aria-label="Replay speed"><option value="1">1x</option><option value="2" selected>2x</option><option value="4">4x</option><option value="8">8x</option></select>
           <input id="clock-range" type="range" min="-30" max="90" step="0.5" value="-30" aria-label="Scene time">
-          <span id="clock-t" class="mono">-30 s</span>
+          <span id="clock-t" class="mono" title="Scene time: 0 s is the reference transmission">-30 s</span>
           <span id="live-lat" class="note"></span>
         </div>
         <div class="branches" id="live-branches"></div>
         <p class="legend" id="live-cov"></p>
-        <p class="cap">Scroll to zoom, drag to pan, double-click to reset. Shaded regions, nearest the aircraft first: where it is predicted to be at +20, +40 and +60 s with 50% (solid outline) and 90% (dashed) probability. Numbered badges mark the instruction branches listed above. Local frame, km from the scene centre; aircraft grouped by time on one day, as in Appendix H. Grey: last 30 s. Black dashes: the flown path, drawn after the fact. Blue: predicted trajectories for the aircraft the model judges addressed; light grey fans: the others. Dashed dark grey: the ADS-B-only prediction, which ignores the radio, shown for comparison.</p>
+        <ul class="maplegend" aria-label="Legend">
+          <li><span class="lg lg-dot hot"></span>aircraft the model judges addressed</li>
+          <li><span class="lg lg-fan"></span>its 72 predicted trajectories, given the transmission</li>
+          <li><span class="lg lg-region"></span>where it should be at +20, +40, +60 s (dark: 50 %, light: 90 % probability)</li>
+          <li><span class="lg lg-adsb"></span>its ADS-B-only prediction, which ignores the radio</li>
+          <li><span class="lg lg-dot"></span>other aircraft, with <span class="lg lg-other"></span> their predictions</li>
+          <li><span class="lg lg-hist"></span>last 30 s flown before the scene time</li>
+          <li><span class="lg lg-flown"></span>path actually flown, revealed as time passes</li>
+        </ul>
+        <p class="cap">Every aircraft hears every transmission. When one arrives, the model decides who it is for, predicts the next 60 s of every aircraft, and the view follows the aircraft it judges addressed. The numbered badges are the instructions the model read in the transmission, with their share of the 72 predictions. Recorded flights from one day, grouped by time; synthetic transmissions; positions in km from the scene centre; 0 s is the reference transmission. <span class="zoomhint">Scroll to zoom, drag to pan, double-click to return to the automatic view.</span></p>
       </div>
       <div class="panel side">
         <h3>Radio transmissions on the sector frequency</h3>
-        <p class="note">Every aircraft in the scene hears every transmission. Click one to run it.</p>
+        <p class="note">What the speech recognizer heard (orange), when, which aircraft it was really sent to, and which aircraft the model picked. Click a transmission to jump to it.</p>
         <ol id="feed" class="feed"></ol>
         <form id="custom-form" class="custom dyn">
           <input id="custom-text" type="text" placeholder="Type a transmission, e.g. united one two three descend and maintain five thousand" autocomplete="off" aria-label="Transmission text">
@@ -79,8 +88,10 @@
           </div>
         </form>
         <h3>Which aircraft is addressed?</h3>
+        <p class="note">The model's probability that the selected transmission is for each aircraft; "(sent to)" marks the true recipient.</p>
         <div id="recipients" class="bars"><p class="note">Play the scene or click a transmission.</p></div>
-        <h3>Belief of the most likely recipient</h3>
+        <h3>What the model read, for its pick</h3>
+        <p class="note">The instructions sampled from the transcript for the most likely recipient, out of 12.</p>
         <div id="live-belief" class="bars"></div>
         <div id="live-scores"></div>
       </div>
@@ -110,7 +121,7 @@
           <p>A region that splits into separate islands means the transmission supports competing instructions, for example a left turn against "another aircraft, keep flying". Each island's size follows its branch share in the numbered legend. A small region means the model is confident, not that it is right: the open circles show where the aircraft actually was, and the line above says whether it fell inside.</p>
           <p>The altitude chart uses the same idea over time: the band holds the central 50% and 90% of predicted altitude changes. With the default 12 Euler steps the 90% regions held the flown position about 86% of the time on the synthetic test set, so they are slightly too tight; 32 Heun steps bring this close to 90%.</p>
         </details>
-        <p class="note">Scroll on a plot to zoom, drag to pan, double-click to reset.</p>
+        <p class="note zoomhint">Scroll on a plot to zoom, drag to pan, double-click to reset.</p>
         <div id="try-scores"></div>
       </div>
       <div class="panel side">

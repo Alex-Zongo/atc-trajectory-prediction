@@ -63,7 +63,7 @@ Research on trajectory prediction under communication uncertainty. Not for opera
   author  = {Zongo, Alex and Petit, Mathurin and Brusset, Louis and Kam, Jordan and
              Torun, Emir and Ghazanfari, Mahyar and Wei, Peng and McNaughton, Nathan and
              Bayen, Alexandre},
-  title   = {Aircraft Trajectory Prediction from {ADS-B} and Imperfect {ATC} Transcripts},
+  title   = {Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription},
   year    = {2026},
   note    = {Software; paper in preparation}
 }

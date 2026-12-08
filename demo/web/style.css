@@ -116,3 +116,28 @@ td.best{color:var(--ok);font-weight:700}
 body.static .static-note{display:block}
 body.static .dyn{display:none !important}
 body.static .word{cursor:default}
+
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+.maplegend{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mut)}
+.maplegend li{display:flex;align-items:center;gap:7px}
+.lg{display:inline-block;flex:none}
+.lg-dot{width:10px;height:10px;border-radius:50%;background:var(--ink)}
+.lg-dot.hot{width:12px;height:12px;background:#1240e0}
+.lg-fan{width:22px;height:10px;background:linear-gradient(170deg,transparent 40%,#1240e0 41%,#1240e0 50%,transparent 51%),linear-gradient(190deg,transparent 40%,#1240e0aa 41%,#1240e0aa 50%,transparent 51%)}
+.lg-region{width:18px;height:12px;border-radius:50%;background:color-mix(in srgb,#1240e0 30%,transparent);border:1px solid #1240e0}
+.lg-adsb{width:22px;height:0;border-top:2px dashed #6b7280}
+.lg-other{width:22px;height:0;border-top:2px solid #a8b3c7}
+.lg-hist{width:22px;height:0;border-top:2.5px solid var(--mut)}
+.lg-flown{width:22px;height:0;border-top:2px dashed var(--ink)}
+.feed li .who{display:block;font-size:12px;margin-top:2px}
+.feed li .ok{color:var(--ok)}
+.feed li .no{color:var(--bad)}
+/* embedded in a page: no header block, no inner scrolling, the page's own background and font */
+body.embedded{overflow:hidden}
+body.embedded .head{padding:10px 0 8px;border-bottom:0}
+body.embedded .head h1,body.embedded .head .sub{display:none}
+body.embedded .top{justify-content:flex-start}
+body.embedded .top>div{display:none}
+body.embedded .view{padding-bottom:8px}
+body.embedded .static-note{border-bottom:0}
