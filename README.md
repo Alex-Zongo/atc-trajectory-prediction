@@ -2,13 +2,15 @@
 
 Predicting where an aircraft will be over the next minute, from its ADS-B track and a controller instruction known only through an imperfect speech transcript.
 
+**[Project page](https://alexzongo.com/publication/atc-trajectory-prediction)** · **[Interactive demo](https://alexzongo.com/demos/atc-traj/)** · Paper in preparation
+
 ![Three synthetic test transmissions on real ADS-B tracks: the transcript as heard, the most probable instructions, the 72 predicted trajectories against the ADS-B-only prediction, and the flown trajectory](docs/assets/demo.gif)
 
 *Synthetic test transmissions (simulated recognizer) on recorded ADS-B tracks. Words are shaded by recognizer confidence. Blue: the composed prediction, 12 sampled instructions × 6 trajectories. Gray: ADS-B only. Dashed: what the aircraft flew.*
 
 ![Live sector: five held-out flights on one day, transmissions arriving on the shared frequency, the addressed aircraft identified across the aircraft, and its predicted 50 % and 90 % regions at +20, +40 and +60 s](docs/assets/sector.gif)
 
-*Several aircraft on one frequency. Each transmission is heard by every aircraft; the model identifies the recipient across them and predicts the recipient's next 60 s, shown as the 50 % and 90 % regions at +20, +40 and +60 s, as in the [interactive demo](demo/README.md).*
+*Several aircraft on one frequency. Each transmission is heard by every aircraft; the model identifies the recipient across them and predicts the recipient's next 60 s, shown as the 50 % and 90 % regions at +20, +40 and +60 s, as in the [interactive demo](https://alexzongo.com/demos/atc-traj/).*
 
 ## Why
 
@@ -73,7 +75,7 @@ One composed prediction (one transmission, one aircraft, 72 trajectories) takes 
 
 ### Interactive demo
 
-The [`demo/`](demo/README.md) folder serves the models behind a small web interface that runs on your own machine:
+A [static version](https://alexzongo.com/demos/atc-traj/) runs in the browser with precomputed predictions, also embedded in the [project page](https://alexzongo.com/publication/atc-trajectory-prediction). The [`demo/`](demo/README.md) folder serves the models behind the same interface on your own machine, where you can also type your own transmissions:
 
 - **Live sector:** a few held-out flights on one day, synthetic transmissions arriving on the shared frequency, the recipient identified across the aircraft, a replay clock, and transmissions you type yourself (the second animation above).
 - **Try a transmission:** edit a transcript word by word, lower a word's recognizer confidence, and compare the composed prediction with the most probable instruction, the semantic label, ADS-B only, the transcript-conditioned flow and a kinematic rule.
