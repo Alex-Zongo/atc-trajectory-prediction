@@ -1,6 +1,6 @@
 # Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription
 
-Predicting where an aircraft will be over the next minute, from its ADS-B track and a controller instruction known only through an imperfect speech transcript.
+Predicting an aircraft's next 60 s of flight from its last 30 s of ADS-B and an imperfect transcript of controller speech, with a generative model trained with flow matching.
 
 **[Project page](https://alexzongo.com/publication/atc-trajectory-prediction)** · **[Interactive demo](https://alexzongo.com/demos/atc-traj/)** · Paper in preparation
 
@@ -14,11 +14,14 @@ Predicting where an aircraft will be over the next minute, from its ADS-B track 
 
 ## Why
 
-Conflict detection, arrival sequencing and separation all rest on predicting each aircraft's near-term trajectory. Over a minute or two, that trajectory is driven by controller instructions such as *turn left heading 270* or *descend and maintain 5,000*. An instruction is the strongest single cue to what an aircraft is about to do, often well before the change shows up on surveillance.
+Conflict detection, arrival sequencing and separation all rest on predicting each aircraft's near-term trajectory. Controller instructions such as *turn left heading 270* or *descend and maintain 5,000* often decide how an aircraft maneuvers, well before the change shows up in surveillance data. This project studies whether generative trajectory prediction improves when it is conditioned on what the controller said.
 
-Instructions reach a ground system only as voice. Automatic speech recognition (ASR) confuses digits, drops words, swaps *climb* and *descend*, and often loses the callsign that says who the transmission is for. A predictor that takes the transcript at face value inherits those errors without knowing it.
+A ground system receives instructions only through automatic speech recognition (ASR). Recognizers confuse digits, drop words, swap *climb* and *descend*, and can lose the callsign that says which aircraft an instruction is for. The prediction therefore faces two uncertainties:
 
-This project keeps track of how uncertain the instruction is, and of who it is for, and carries that uncertainty into the predicted trajectories.
+- **Semantic uncertainty:** what the transcript says, and whether it addresses this aircraft at all. A descent instruction whose altitude was lost supports several targets.
+- **Conditional motion uncertainty:** how the aircraft flies a given instruction, if it follows it at all: it can respond late, partially, or not at all within the minute. Response time, aircraft performance, operating conditions and later instructions not yet heard all spread the trajectory.
+
+A semantic belief model (SBM) estimates a distribution over structured instruction representations. A conditional trajectory predictor (CTP), a generative model trained with flow matching, samples trajectories under each sampled representation. The composed prediction carries both uncertainties, instead of committing to one reading of the transcript.
 
 ## The approach (v2)
 
