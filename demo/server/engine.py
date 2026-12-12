@@ -45,7 +45,7 @@ def readable(z):
     """'turn left heading 270, descend 5,000 ft' style text for a representation."""
     st = A.STATUS[int(z[0])]
     if st == "other":
-        return "another aircraft"
+        return "transmission for another aircraft"
     parts = []
     for slot, a in zip(("lateral", "vertical", "speed"), z[1:]):
         a = int(a)
@@ -64,7 +64,7 @@ def readable(z):
         else:
             parts.append(f"{'increase' if s > 0 else 'reduce'} {v} kt")
     if not parts:
-        return "this aircraft, no motion instruction"
+        return "no motion instruction for this aircraft"
     return ", ".join(parts)
 
 
@@ -73,7 +73,7 @@ def branch(z):
     lateral and vertical instruction (speed only when it is the only content), so that
     representations differing in a small speed target share one branch."""
     if A.STATUS[int(z[0])] == "other":
-        return "another aircraft"
+        return "transmission for another aircraft"
     lat_ver = [int(a) != A.NONE for a in z[1:3]]
     if any(lat_ver):
         return readable([z[0], z[1], z[2], A.NONE])

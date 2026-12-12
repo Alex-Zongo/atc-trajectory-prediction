@@ -5,12 +5,12 @@ const NS = "http://www.w3.org/2000/svg";
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const fmt = (x, d = 0) => (x == null || !isFinite(x)) ? "–" : (Math.abs(x) < 0.5 * Math.pow(10, -d) ? 0 : Number(x)).toLocaleString("en-US", {maximumFractionDigits: d, minimumFractionDigits: d});
 const COND = {
-  composed: {label: "Composed over the belief", color: "#1240e0"},
-  most_probable: {label: "Most probable instruction", color: "#7c3aed"},
-  label: {label: "Semantic label (reference)", color: "#0f7a4a", dash: "5 3"},
+  composed: {label: "SBM sampling + CTP", color: "#1240e0"},
+  most_probable: {label: "SBM most probable + CTP", color: "#7c3aed"},
+  label: {label: "Semantic label + CTP (reference)", color: "#0f7a4a", dash: "5 3"},
   adsb_only: {label: "ADS-B only", color: "#6b7280", dash: "4 3"},
-  transcript: {label: "Transcript-conditioned flow", color: "#0e7490"},
-  kinematic: {label: "Kinematic rule", color: "#ea580c", dash: "6 3"},
+  transcript: {label: "Transcript-conditioned flow (no SBM)", color: "#0e7490"},
+  kinematic: {label: "Semantic label + kinematic rule", color: "#ea580c", dash: "6 3"},
 };
 const CONF_STEPS = [1, 0.6, 0.3, 0.1];
 const MAX_DRAW = 36;
@@ -72,7 +72,7 @@ async function staticApi(path, body) {
   }
   if (path === "/api/scene") {
     if (body._tx === undefined || body._tx >= scene().transmissions.length) throw new Error("Typed transmissions need the model service: run the demo locally.");
-    if (body.sbm !== "final" || body.ctp !== "flow_pca") toast("The live sector in the static version uses the main models (the main transcript reader and trajectory model).");
+    if (body.sbm !== "final" || body.ctp !== "flow_pca") toast("The live sector in the static version uses the main models (the final SBM and the default CTP).");
     return getJSON(`data/scene/${body._scene}/${body._tx}_${body.routing ? 1 : 0}.json`);
   }
   throw new Error(`unknown request ${path}`);
@@ -335,7 +335,7 @@ function setupModels() {
 }
 function note() {
   const a = S.variants.sbm[S.sel.sbm], b = S.variants.ctp[S.sel.ctp];
-  $("model-note").textContent = `Transcript reader: ${a.note} Trajectory model: ${b.note}`;
+  $("model-note").textContent = `SBM: ${a.note} CTP: ${b.note}`;
 }
 
 /* ------------------------------------------------------------------ live sector */
@@ -601,11 +601,11 @@ function liveSide() {
     const sent = tx.custom ? (tx.recipient == null ? "typed, recipient not given" : `typed for ${win(tx.recipient).callsign}`)
       : (tx.recipient == null ? "sent to an aircraft outside the scene" : `sent to ${win(tx.recipient).callsign}`);
     let pickTxt = "", mark = "";
-    if (r === "pending") pickTxt = "the model is reading it…";
+    if (r === "pending") pickTxt = "the SBM is reading it…";
     else if (r) {
       const top = [...r.aircraft].sort((a, b) => b.p_addressed - a.p_addressed)[0];
       const picked = top.p_addressed >= 0.5 ? top.window : null;
-      pickTxt = `model's pick: ${picked != null ? `${top.callsign} (${fmt(100 * top.p_addressed)} %)` : "none of these aircraft"}`;
+      pickTxt = `identified: ${picked != null ? `${top.callsign} (${fmt(100 * top.p_addressed)} %)` : "none of these aircraft"}`;
       if (!tx.custom || tx.recipient != null) mark = picked === (tx.recipient ?? null) ? '<span class="ok"> ✓</span>' : '<span class="no"> ✗</span>';
     }
     return `<li data-i="${i}" class="${r && r !== "pending" ? "done" : ""} ${S.live.cur === i ? "cur" : ""}"><span class="t">${tx.t >= 0 ? "+" : ""}${fmt(tx.t, 0)} s</span><span class="txt">${esc(words)}</span><span class="who">${esc(sent)}${pickTxt ? " · " + esc(pickTxt) : ""}${mark}</span></li>`;
@@ -624,7 +624,7 @@ function liveSide() {
   const tx = all[S.live.cur];
   const rows = [...res.aircraft].sort((a, b) => b.p_addressed - a.p_addressed).map((a) => ({label: a.callsign + (tx.recipient === a.window ? "  (sent to)" : ""), p: a.p_addressed}));
   if (res.p_outside != null) rows.push({label: "an aircraft outside the scene" + (tx.recipient == null && !tx.custom ? "  (sent to)" : ""), p: res.p_outside, alt: true});
-  else rows.push({label: "each aircraft judged alone: the shares need not sum to 100%", p: 0, text: ""});
+  else rows.push({label: "each aircraft assessed separately: the shares need not sum to 100%", p: 0, text: ""});
   bars("recipients", rows, true);
   const top = [...res.aircraft].sort((a, b) => b.p_addressed - a.p_addressed)[0];
   const K = top.samples.reduce((s, g) => s + g.n, 0);
@@ -664,7 +664,7 @@ function loadCase(i, msg) {
   S.tr.variant = m.variant;
   const w = win(c.window);
   $("case-ac").textContent = `${w.callsign} · track ${fmt(w.trk_deg)}°, ${fmt(w.alt_ft)} ft, ${fmt(w.gs_kt)} kt · semantic label of this flight segment: ${w.label}`;
-  $("msg-variants").innerHTML = w.messages.map((x, j) => `<button type="button" data-j="${j}" class="${x.row === m.row ? "on" : ""}" title="${esc(x.said)}">${esc({own: "Own instruction", maintain: "Maintain", own_other: "No motion", other: "Another aircraft", swap: "Similar callsign"}[x.variant] || x.variant)}</button>`).join("") + (c.message.row !== undefined && !w.messages.some((x) => x.row === c.message.row) ? '<button type="button" data-j="-1" class="on">Case transcript</button>' : "");
+  $("msg-variants").innerHTML = w.messages.map((x, j) => `<button type="button" data-j="${j}" class="${x.row === m.row ? "on" : ""}" title="${esc(x.said)}">${esc({own: "Own-aircraft maneuver", maintain: "Maintain", own_other: "Own, no motion instruction", other: "Other aircraft", swap: "Callsign contrast"}[x.variant] || x.variant)}</button>`).join("") + (c.message.row !== undefined && !w.messages.some((x) => x.row === c.message.row) ? '<button type="button" data-j="-1" class="on">Case transcript</button>' : "");
   for (const b of $("msg-variants").querySelectorAll("button")) b.addEventListener("click", () => { const j = +b.dataset.j; loadCase(i, j < 0 ? c.message : w.messages[j]); });
   S.tr.unknown = [];
   editor();
@@ -674,7 +674,7 @@ function editor() {
   const unk = new Set(S.tr.unknown);
   $("editor").innerHTML = S.tr.words.map((w, i) => {
     const c = w.c == null ? 1 : w.c;
-    return `<button type="button" class="word ${unk.has(w.w.toLowerCase()) ? "unk" : ""}" data-i="${i}" style="background:color-mix(in srgb, var(--am) ${Math.round((1 - c) * 60)}%, var(--bg))" title="confidence ${c.toFixed(2)}${unk.has(w.w.toLowerCase()) ? ", a word the model never saw in training" : ""}">${esc(w.w)}</button>`;
+    return `<button type="button" class="word ${unk.has(w.w.toLowerCase()) ? "unk" : ""}" data-i="${i}" style="background:color-mix(in srgb, var(--am) ${Math.round((1 - c) * 60)}%, var(--bg))" title="confidence ${c.toFixed(2)}${unk.has(w.w.toLowerCase()) ? ", outside the SBM vocabulary" : ""}">${esc(w.w)}</button>`;
   }).join("") || '<span class="note">Empty transmission.</span>';
   for (const b of $("editor").querySelectorAll(".word")) b.addEventListener("click", (ev) => {
     if (STATIC) { toast("The transcript is fixed in the static version: run the demo locally to edit it."); return; }
@@ -814,11 +814,11 @@ function drawTry() {
   plotPrediction("try-plan", "try-alt", res, null, "try-cov", "try-branches");
   $("try-scores").innerHTML = scoreTable(res);
   bars("try-readings", res.readings.map((r) => ({label: r.text, p: r.p})));
-  if (!res.readings_exact) $("try-readings").insertAdjacentHTML("beforeend", '<p class="note">Approximate: shares among 48 samples.</p>');
-  bars("try-status", [["own_motion", "this aircraft, motion instruction"], ["own_other", "this aircraft, no motion instruction"], ["other", "another aircraft"]].map(([k, l]) => ({label: l, p: res.status[k]})));
+  if (!res.readings_exact) $("try-readings").insertAdjacentHTML("beforeend", '<p class="note">This SBM has no beam search: shares among 48 samples.</p>');
+  bars("try-status", [["own_motion", "own-aircraft motion instruction"], ["own_other", "own-aircraft transmission without a motion instruction"], ["other", "other-aircraft transmission"]].map(([k, l]) => ({label: l, p: res.status[k]})));
   const K = res.samples.reduce((s, g) => s + g.n, 0);
   bars("try-samples", res.samples.map((g) => ({label: g.text, p: g.n / K, text: `${g.n}/${K}`})));
-  $("try-info").textContent = `${res.input.n_tokens} tokens${res.input.n_unknown ? `, ${res.input.n_unknown} words the model never saw in training (${res.input.unknown.join(", ")})` : ""}${STATIC ? "" : ` · ${res.ms} ms`}`;
+  $("try-info").textContent = `${res.input.n_tokens} tokens${res.input.n_unknown ? `, ${res.input.n_unknown} outside the SBM vocabulary (${res.input.unknown.join(", ")})` : ""}${STATIC ? "" : ` · ${res.ms} ms`}`;
 }
 
 /* ------------------------------------------------------------------ compare */
@@ -827,7 +827,7 @@ function cmpSetup() {
   const opts = (t, val) => Object.entries(t).map(([k, e]) => `<option value="${esc(k)}" ${k === val ? "selected" : ""}>${esc(e.label || e)}</option>`).join("");
   S.cmp.a = {sbm: "final", ctp: "flow_pca", sampler: "euler12"};
   S.cmp.b = {sbm: "final", ctp: v.ctp.mixture_pca ? "mixture_pca" : Object.keys(v.ctp)[1], sampler: "euler12"};
-  $("cmp").innerHTML = ["a", "b"].map((s) => `<div class="panel"><div class="cmp-sel"><select id="cmp-${s}-sbm" aria-label="Transcript reader">${opts(v.sbm, S.cmp[s].sbm)}</select><select id="cmp-${s}-ctp" aria-label="Trajectory model">${opts(v.ctp, S.cmp[s].ctp)}</select><select id="cmp-${s}-sampler" aria-label="Prediction setting">${opts(v.samplers, S.cmp[s].sampler)}</select></div><div class="figrow"><div class="fig"><svg id="cmp-${s}-plan" data-zoom="cmp-plan"></svg></div><div class="fig"><svg id="cmp-${s}-alt" data-zoom="cmp-alt"></svg></div></div><div class="branches" id="cmp-${s}-branches"></div><p class="legend" id="cmp-${s}-cov"></p><div id="cmp-${s}-scores"></div></div>`).join("");
+  $("cmp").innerHTML = ["a", "b"].map((s) => `<div class="panel"><div class="cmp-sel"><select id="cmp-${s}-sbm" aria-label="Semantic belief model">${opts(v.sbm, S.cmp[s].sbm)}</select><select id="cmp-${s}-ctp" aria-label="Conditional trajectory predictor">${opts(v.ctp, S.cmp[s].ctp)}</select><select id="cmp-${s}-sampler" aria-label="Flow sampler">${opts(v.samplers, S.cmp[s].sampler)}</select></div><div class="figrow"><div class="fig"><svg id="cmp-${s}-plan" data-zoom="cmp-plan"></svg></div><div class="fig"><svg id="cmp-${s}-alt" data-zoom="cmp-alt"></svg></div></div><div class="branches" id="cmp-${s}-branches"></div><p class="legend" id="cmp-${s}-cov"></p><div id="cmp-${s}-scores"></div></div>`).join("");
   for (const s of ["a", "b"]) for (const k of ["sbm", "ctp", "sampler"]) $(`cmp-${s}-${k}`).addEventListener("change", () => { S.cmp[s][k] = $(`cmp-${s}-${k}`).value; runCmp(); });
   for (const s of ["a", "b"]) { enableZoom($(`cmp-${s}-plan`), drawCmp); enableZoom($(`cmp-${s}-alt`), drawCmp); }
 }
@@ -845,7 +845,7 @@ async function runCmp() {
     S.cmp.last = {a, b, bd};
     drawCmp();
     const v = S.variants, name = (s) => `${v.sbm[S.cmp[s].sbm].label} + ${v.ctp[S.cmp[s].ctp].label}, ${v.samplers[S.cmp[s].sampler]}`;
-    const rows = [["A, composed", a.predictions.composed], ["B, composed", b.predictions.composed], ["A, most probable", a.predictions.most_probable], ["B, most probable", b.predictions.most_probable], ["ADS-B only (ignores the radio)", a.predictions.adsb_only]].filter(([, p]) => p).map(([n, p]) => ({name: n, scores: p.scores}));
+    const rows = [["A, SBM sampling + CTP", a.predictions.composed], ["B, SBM sampling + CTP", b.predictions.composed], ["A, SBM most probable + CTP", a.predictions.most_probable], ["B, SBM most probable + CTP", b.predictions.most_probable], ["ADS-B only", a.predictions.adsb_only]].filter(([, p]) => p).map(([n, p]) => ({name: n, scores: p.scores}));
     const best = METRICS.map((m) => bestOf(rows, m));
     $("cmp-summary").innerHTML = `<div class="panel" style="margin-top:16px"><h3>Scores on this case</h3><p class="note">A: ${esc(name("a"))}<br>B: ${esc(name("b"))}</p><div class="scroll"><table><thead><tr><th>Prediction</th>${METRICS.map((m) => `<th>${m.head}</th>`).join("")}</tr></thead><tbody>${rows.map((r, i) => `<tr><td>${esc(r.name)}</td>${METRICS.map((m, j) => `<td class="${best[j] === i ? "best" : ""}">${r.scores[m.key] == null ? "–" : fmt(r.scores[m.key], m.d)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${LEGEND.replace(", excluding the semantic label, a reference that is not available in operation", "")}</div>`;
   } catch (e) { toast(e.message); }

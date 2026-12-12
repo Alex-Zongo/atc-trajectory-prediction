@@ -11,23 +11,23 @@ tags:
 pipeline_tag: other
 ---
 
-# ATC instruction-conditioned trajectory prediction (v2)
+# Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription
 
-Checkpoints for [atc-trajectory-prediction](https://github.com/Alex-Zongo/atc-trajectory-prediction): prediction of an aircraft's next 60 s from its ADS-B history and a controller instruction known only through an imperfect speech transcript.
+Checkpoints for [atc-trajectory-prediction](https://github.com/Alex-Zongo/atc-trajectory-prediction): prediction of an aircraft's next 60 s from its 30 s of ADS-B history and an imperfect ATC transcript from automatic speech recognition. Project page: https://alexzongo.com/publication/atc-trajectory-prediction
 
 ```
 p(Y | O, X)  ≈  Σ_Z  q_φ(Z | O, X) · p_θ(Y | X, Z)
 ```
 
-- **Semantic belief model (SBM)** `q_φ(Z | O, X)`: a distribution over interpretations (status, lateral, vertical and speed instruction) from the transcript, each word's recognizer confidence, the aircraft's own ADS-B callsign and its 30 s history.
-- **Conditional trajectory predictor (CTP)** `p_θ(Y | X, Z)`: a rectified flow on 18 PCA trajectory-shape coefficients.
-- **Composition**: 12 interpretations drawn from the SBM, 6 future trajectories under each.
+- **Semantic belief model (SBM)** `q_φ(Z | O, X)`: a distribution over structured instruction representations (transmission status, lateral, vertical and speed instruction) from the transcript, each word's ASR confidence, the aircraft's own ADS-B callsign and its 30 s history.
+- **Conditional trajectory predictor (CTP)** `p_θ(Y | X, Z)`: a flow-matching model on 18 PCA coefficients of the future velocity.
+- **SBM sampling + CTP**: 12 representations drawn from the SBM, 6 future trajectories under each.
 
 ## Files
 
 | file | contents |
 |---|---|
-| `runs-v2.tar.gz` | the main model and its baselines, first training run: final SBM, CTP, history-only predictor, transcript-conditioned predictor, mixture-density (anchors) head |
+| `runs-v2.tar.gz` | the main model and its baselines, first training run: final SBM, CTP, ADS-B-only predictor, transcript-conditioned flow, mixture-density CTP |
 | `SHA256SUMS` | checksums, verified by `scripts/artifacts.py fetch` |
 
 Install into a clone of the repository:
@@ -45,15 +45,15 @@ fc = Forecaster.load("runs/v2/sbm_jacktol_ho_s0.pt", "runs/v2/ctp_basis_atoms_zf
 
 ## Results (synthetic test set, three training runs)
 
-Energy score in metres over 60 s, lower is better, on instructions for the aircraft's own maneuver: history only 3,202; most probable interpretation 1,727 ± 2; **composed 1,682 ± 5**; reference interpretation given 1,556 ± 2. On a private set of 338 recorded controller transmissions matched to ADS-B, composition improves on history only by 9 %, and the addressed aircraft is ranked first among about 12 for 98 % of transmissions. Details: `docs/v2/results.md` in the repository.
+Horizontal energy score in metres over 60 s, lower is better, on own-aircraft maneuver instructions: ADS-B only 3,202; SBM most probable + CTP 1,727 ± 2; **SBM sampling + CTP 1,682 ± 5**; semantic label + CTP (reference) 1,556 ± 2. On 4,863 recorded controller transmissions at two airports, transcribed by ATC-fine-tuned recognizers and matched to ADS-B, SBM sampling + CTP lowers the horizontal energy score by 22 % relative to ADS-B only (34 % on heading, altitude or speed instructions); no model was trained, tuned or selected on these data. Details: `docs/v2/results.md` in the repository.
 
 ## Intended use and limits
 
 Research on trajectory prediction under communication uncertainty. Not for operational use.
 
-- Trained on synthetic transmissions built from real ADS-B over the San Francisco Bay Area (five days), with transcripts simulated from a fitted recognizer channel.
-- The interpretation space covers heading, altitude and speed instructions. Route, conditional and procedure clearances are outside it.
-- The flow with 12 Euler steps is moderately overconfident (90 % intervals cover 0.86). On recorded speech the prediction is more overconfident, and its vertical score does not beat the history-only model.
+- Trained on synthetic ATC transcripts built from recorded ADS-B over the San Francisco Bay Area (five days), corrupted by a heuristic recognition-error model informed by measured ASR errors.
+- The representation covers heading, altitude and speed instructions. Route change, conditional and procedure instructions, and runway or surface operations, are outside it.
+- The flow with 12 Euler steps is slightly overconfident (nominal 90 % intervals cover 0.86; 32 Heun steps reach 0.90). On recorded speech coverage is 0.81, and the vertical score is worse than ADS-B only overall.
 - Speed targets are compared with ground speed, and headings with track.
 
 ## Citation
@@ -61,10 +61,10 @@ Research on trajectory prediction under communication uncertainty. Not for opera
 ```bibtex
 @software{zongo2026atc,
   author  = {Zongo, Alex and Petit, Mathurin and Brusset, Louis and Kam, Jordan and
-             Torun, Emir and Ghazanfari, Mahyar and Wei, Peng and McNaughton, Nathan and
-             Bayen, Alexandre},
+             Torun, Emir and McNaughton, Nathan and Bayen, Alexandre and
+             Ghazanfari, Mahyar and Wei, Peng},
   title   = {Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription},
   year    = {2026},
-  note    = {Software; paper in preparation}
+  note    = {Software; paper submitted to arXiv}
 }
 ```

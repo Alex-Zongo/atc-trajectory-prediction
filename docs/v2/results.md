@@ -116,21 +116,27 @@ In the base training set, every transmission for another aircraft carried an ins
 
 ## Recorded controller speech
 
-### July 2026, San Francisco and Boston (paper's evaluation)
+### Recorded evaluation dataset (paper's evaluation)
 
-12,260 transmissions recorded from public LiveATC feeds at KSFO and KBOS on 10 and 14 July 2026, transcribed by two ATC-fine-tuned Whisper large-v3 recognizers (one per airport) and paired with one aircraft's OpenSky track by callsign. The set belongs to a research collaboration: it is used for evaluation only (no training, tuning or model selection) and is not released, so only aggregates are reported. It has no human labels: transcripts are machine output, and scores are measured against the trajectory each aircraft then flew. 9,010 transmissions meet the window requirements; 4,863 are controller transmissions. Boston lies outside the region the trajectory models were trained on. Means ± sd over three training runs; ADS-B only is one run.
+A privately shared dataset of ATC speech recorded from LiveATC.net feeds at two airports, referred to as Airport A, inside the trajectory-training region, and Airport B, outside it. Transcripts come from two regional ATC-fine-tuned Whisper large-v3 recognizers (one per airport) and each is paired with one aircraft's OpenSky track by callsign. The dataset belongs to a research collaboration: it is used for evaluation only (no training, tuning or model selection) and is not released, so only aggregates are reported. It has no human labels: transcripts are machine output, and scores are measured against the trajectory each aircraft then flew. Word confidences are unavailable, so every token enters the SBM with confidence one; 16 % of tokens are outside the SBM vocabulary. 9,010 transmissions meet the window requirements; 4,863 are controller transmissions, assigned from the position of the matched callsign. Means ± sd over three training runs; ADS-B only is one run.
 
-| controller transmissions | n | ADS-B only | most probable instruction | **composed** | vertical ES (ft), composed (ADS-B only) |
+| transmissions | n | ADS-B only | SBM most probable + CTP | **SBM sampling + CTP** | vertical ES (ft), ours (ADS-B only) |
 |---|---|---|---|---|---|
-| all | 4,863 | 4,400 | 3,649 ± 15 | **3,452 ± 46** | 1,050 (1,006) |
-| heading, altitude, speed instructions | 1,851 | 5,064 | 3,582 ± 37 | **3,360 ± 26** | 1,001 (1,106) |
-| handoffs | 1,180 | 3,953 | 3,850 ± 58 | **3,738 ± 66** | 1,203 (1,109) |
-| KSFO | 2,353 | 3,667 | 3,426 ± 40 | **3,228 ± 42** | 1,023 (930) |
-| KBOS (outside the training region) | 2,510 | 5,088 | 3,858 ± 65 | **3,661 ± 85** | 1,076 (1,078) |
-| tower | 767 | **2,841** | 3,288 ± 119 | 3,146 ± 124 | 1,069 (1,013) |
+| controller | 4,863 | 4,400 | 3,649 ± 15 | **3,452 ± 46** | 1,050 (1,006) |
+| heading, altitude or speed | 1,851 | 5,064 | 3,582 ± 37 | **3,360 ± 26** | 1,001 (1,106) |
+| handoff | 1,180 | 3,953 | 3,850 ± 58 | **3,738 ± 66** | 1,203 (1,109) |
+| runway or ground | 351 | 2,342 | 1,948 ± 73 | **1,726 ± 52** | 593 (487) |
+| other | 1,481 | 4,415 | 3,975 ± 92 | **3,747 ± 112** | 1,099 (922) |
+| Airport A | 2,353 | 3,667 | 3,426 ± 40 | **3,228 ± 42** | 1,023 (930) |
+| Airport B (outside the training region) | 2,510 | 5,088 | 3,858 ± 65 | **3,661 ± 85** | 1,076 (1,078) |
+| pilot | 2,512 | 4,039 | 3,785 ± 45 | **3,529 ± 99** | 943 (903) |
+| all evaluated | 9,010 | 4,189 | 3,665 ± 43 | **3,463 ± 84** | 1,003 (960) |
 
-- **The interface transfers:** composition improves on ADS-B only by 22 % on all controller transmissions and by 34 % on heading, altitude and speed instructions, and on the most probable instruction by 197 m (95 % interval 176–221 m). On the 1,352 controller transmissions whose audio the recognizers never saw in training, the improvement is 23 %. The addressed aircraft ranks first among nearby aircraft for 93 % of controller transmissions.
-- **Limits:** tower transmissions carry takeoff and landing clearances outside the representation and are worse than ADS-B only; the vertical score is slightly worse overall; and the prediction is overconfident: over all 9,010 transmissions, nominal 90 % intervals cover 0.81 of flown positions and 24 % of flown trajectories fall in the outer tenth.
+- **The interface transfers:** SBM sampling + CTP improves on ADS-B only by 22 % on controller transmissions and by 34 % on heading, altitude or speed instructions. On the 1,352 controller transmissions whose audio the recognizers never saw in training, the improvement is 23 %.
+- **Content matters:** about 5 % on handoffs. The 26 % on runway or ground transcripts does not establish that runway or surface operations are understood: the representation does not encode them, and "visual two eight left" can be read as a left turn to heading 280.
+- **Airports:** 28 % at Airport B and 12 % at Airport A; both predictors have higher errors at Airport B, and traffic, content and recognizers differ.
+- **Limits:** the vertical score is slightly worse overall; and the prediction is overconfident: over all 9,010 transmissions, nominal 90 % intervals cover 0.81 of flown position coordinates (0.74 for ADS-B only) and 24 % of flown trajectories fall in the outer tenth.
+- **Candidate duplicates:** some transmissions were recorded on two overlapping feeds. Removing the later record of each pair flagged by callsign, time overlap and transcript similarity excludes 239 controller transmissions (4,624 remain); the improvement over ADS-B only is then 20 %.
 
 ### Earlier set: NorCal Departure
 
