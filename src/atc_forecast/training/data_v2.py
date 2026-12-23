@@ -48,11 +48,14 @@ class WindowStore:
         self.is_man = (m["kind"] == "maneuver").to_numpy()
         self.ok = ((m["offset0_h_m"] <= 50) & (m["offset0_v_m"].abs() <= 30)).to_numpy()
         self.vr = m["vr_fpm"].to_numpy(np.float32)
-        lat_m = np.isin(m["lateral"], ["L", "R"]) & self.is_man
-        ver_m = np.isin(m["vertical"], ["climb", "descend"]) & self.is_man
-        spd_m = np.isin(m["speed"], ["accel", "decel"]) & self.is_man
+        moving = (m["kind"] != "steady").to_numpy()   # maneuver and uninstructed windows
+        lat_m = np.isin(m["lateral"], ["L", "R"]) & moving
+        ver_m = np.isin(m["vertical"], ["climb", "descend"]) & moving
+        spd_m = np.isin(m["speed"], ["accel", "decel"]) & moving
+        climbing = (np.abs(self.vr) >= 300) | ver_m
         # axes on which a MAINTAIN is truthful (mirrors messages._steady_axes)
-        self.steady = np.stack([~lat_m, ~ver_m & (np.abs(self.vr) < 300), ~spd_m], 1)
+        self.steady = np.stack([~lat_m, ~ver_m & (np.abs(self.vr) < 300),
+                                ~spd_m & ~climbing], 1)
         pf = d / prim_file                            # design-A targets (build_primitives_v2.py)
         if pf.exists():
             f = np.load(pf)

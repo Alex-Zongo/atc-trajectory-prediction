@@ -88,10 +88,12 @@ def _aircraft_features(df: pd.DataFrame) -> pd.DataFrame:
     return per_ac
 
 
-def build_segment_dataset(df: pd.DataFrame, leg_gap_s: float = LEG_GAP_S) -> pd.DataFrame:
+def build_segment_dataset(df: pd.DataFrame, leg_gap_s: float = LEG_GAP_S,
+                          params=None) -> pd.DataFrame:
     """segment -> quality flag -> clearances -> aircraft -> legs."""
     ac = _aircraft_features(df)
-    segs = segment_trajectories(df, airborne_only=True)
+    segs = segment_trajectories(df, airborne_only=True,
+                                **({} if params is None else {"params": params}))
     if segs.empty:
         return segs
     segs = filter_segments(segs, keep_only=False)

@@ -32,6 +32,8 @@ MIN_SEG_S = 15.0
 MAX_GAP_S = 30.0
 MIN_POINTS = 15
 SMOOTH_WIN = 11
+MIN_ALT_CHANGE_FT = 300.0   # per-channel mode: a shorter climb or descent is altitude hold
+CUM_ALT_FT = 1000.0         # per-channel mode: a slow drift this large is a climb or descent
 
 NUM_COLS = ["longitude", "latitude", "geo_altitude", "velocity",
             "true_track", "vertical_rate", "time_position"]
@@ -55,6 +57,12 @@ class SegParams:
     max_gap_s: float = MAX_GAP_S
     min_points: int = MIN_POINTS
     smooth_win: int = SMOOTH_WIN
+    # per_channel: merge short runs of each channel on its own (dataset v3). The joint mode
+    # merges runs of the joint state, which relabels a short descent inside a level segment
+    # as level and forces boundaries of different channels at least min_seg_s apart.
+    per_channel: bool = False
+    min_alt_change_ft: float = MIN_ALT_CHANGE_FT
+    cum_alt_ft: float = CUM_ALT_FT
 
 
 def to_numpy_dtypes(df: pd.DataFrame) -> pd.DataFrame:
@@ -130,6 +138,31 @@ def _merge_short(state, t, min_s):
     return state
 
 
+def _channel_runs(lateral, vertical, speed, t, track_sm, alt_sm, params):
+    """Per-channel mode: merge short runs and relabel each channel on its own.
+
+    Lateral: a straight run whose net heading change reaches cum_turn_th is a gentle turn.
+    Vertical: a climb or descent changing altitude by less than min_alt_change_ft is altitude
+    hold, and a level run drifting by cum_alt_ft or more is a slow climb or descent."""
+    out = {}
+    for name, lab in (("lateral", lateral), ("vertical", vertical), ("speed", speed)):
+        st = _merge_short(np.asarray(lab).astype(object), t, params.min_seg_s)
+        for s, e in _runs(st):
+            j = e - 1
+            if name == "lateral":
+                d = float(track_sm[j] - track_sm[s])
+                if st[s] == "S" and abs(d) >= params.cum_turn_th:
+                    st[s:e] = "R" if d > 0 else "L"
+            elif name == "vertical":
+                d = float(alt_sm[j] - alt_sm[s]) * M_TO_FT
+                if st[s] != "level" and abs(d) < params.min_alt_change_ft:
+                    st[s:e] = "level"
+                elif st[s] == "level" and abs(d) >= params.cum_alt_ft:
+                    st[s:e] = "climb" if d > 0 else "descend"
+        out[name] = st.astype(str)
+    return out
+
+
 def track_signals(sub: pd.DataFrame, params: SegParams = SegParams()) -> dict:
     """Every intermediate signal the segmenter derives from one contiguous track.
 
@@ -153,10 +186,16 @@ def track_signals(sub: pd.DataFrame, params: SegParams = SegParams()) -> dict:
     speed = np.where(accel > params.accel_th, "accel",
                      np.where(accel < -params.accel_th, "decel", "const"))
     raw_state = np.array([f"{a}|{b}|{c}" for a, b, c in zip(lateral, vertical, speed)])
+    if params.per_channel:
+        ch = _channel_runs(lateral, vertical, speed, t, track_sm, alt_sm, params)
+        state = np.array([f"{a}|{b}|{c}" for a, b, c in
+                          zip(ch["lateral"], ch["vertical"], ch["speed"])])
+    else:
+        state = _merge_short(raw_state, t, params.min_seg_s)
     return {"t": t, "track_sm": track_sm, "alt_sm": alt_sm, "vel_sm": vel_sm,
             "turn_rate": turn_rate, "vspeed": vspeed, "accel": accel,
             "lateral": lateral, "vertical": vertical, "speed": speed,
-            "raw_state": raw_state, "state": _merge_short(raw_state, t, params.min_seg_s)}
+            "raw_state": raw_state, "state": state}
 
 
 def _segment_track(sub: pd.DataFrame, params: SegParams) -> list[dict]:
@@ -177,7 +216,7 @@ def _segment_track(sub: pd.DataFrame, params: SegParams) -> list[dict]:
         lat_state, vert_state, spd_state = state[s].split("|")
         j = e - 1
         turn_deg = float(track_sm[j] - track_sm[s])
-        if lat_state == "S" and abs(turn_deg) >= params.cum_turn_th:
+        if not params.per_channel and lat_state == "S" and abs(turn_deg) >= params.cum_turn_th:
             lat_state = "R" if turn_deg > 0 else "L"
         alt_entry, alt_exit = float(alt_sm[s]) * M_TO_FT, float(alt_sm[j]) * M_TO_FT
         spd_entry, spd_exit = float(vel_sm[s]) * MS_TO_KT, float(vel_sm[j]) * MS_TO_KT

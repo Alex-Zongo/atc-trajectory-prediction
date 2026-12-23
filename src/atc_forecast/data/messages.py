@@ -176,10 +176,27 @@ class MessageConfig:
     # appended to own instructions with the label unchanged ("climb ..., contact ...")
     handoff: float = 0.0
     vocab_extend: str = ""          # start from this vocab.json, append new words (ids kept)
+    # Recognizer mixture: "name[:weight],name[:weight],..." of channel profiles. Each message
+    # draws one recognizer and takes ALL its noise from it: the channel's error rates
+    # (dropouts, digit errors, callsign noise) and the word-confidence distributions fitted
+    # to that recognizer. Empty = the single `profile`.
+    mixture: str = ""
+
+
+def parse_mixture(spec: str) -> list[tuple[str, float]]:
+    """"a:2,b,c" -> [("a", 2.0), ("b", 1.0), ("c", 1.0)]."""
+    out = []
+    for part in spec.split(","):
+        name, _, w = part.strip().partition(":")
+        out.append((name, float(w) if w else 1.0))
+    return out
 
 
 def _cs_noise(profile):
-    f = load_channel(profile).fields.get("callsign", {})
+    """Callsign dropout and error rates. The benchmark-fitted profiles did not measure
+    callsigns, so they borrow the rates measured for the jacktol profile on ATCO2, the only
+    measurement available, rather than an arbitrary default."""
+    f = load_channel(profile).fields.get("callsign") or load_channel("jacktol").fields.get("callsign", {})
     return float(f.get("dropout", 0.05)), float(f.get("error", 0.05))
 
 
@@ -272,15 +289,17 @@ def _maintain_clause(axis, row, rng):
 
 
 def _steady_axes(row):
-    """Axes on which a MAINTAIN is truthful for this window: not maneuvering on that axis,
-    and for altitude, actually level now."""
-    man = row["kind"] == "maneuver"
+    """Axes on which a MAINTAIN is truthful for this window: not moving on that axis at the
+    onset (maneuver and uninstructed windows), for altitude actually level now, and for
+    speed not in a climb or descent, where ground speed changes without an instruction."""
+    moving = row["kind"] != "steady"
+    climbing = abs(row["vr_fpm"]) >= 300 or (moving and row["vertical"] in ("climb", "descend"))
     ax = []
-    if not man or row["lateral"] not in ("L", "R"):
+    if not moving or row["lateral"] not in ("L", "R"):
         ax.append("lateral")
-    if (not man or row["vertical"] not in ("climb", "descend")) and abs(row["vr_fpm"]) < 300:
+    if (not moving or row["vertical"] not in ("climb", "descend")) and abs(row["vr_fpm"]) < 300:
         ax.append("vertical")
-    if not man or row["speed"] not in ("accel", "decel"):
+    if (not moving or row["speed"] not in ("accel", "decel")) and not climbing:
         ax.append("speed")
     return ax
 
@@ -293,10 +312,21 @@ def generate(meta: pd.DataFrame, pool: pd.DataFrame, cfg: MessageConfig,
     be heard on the same frequency and fits a similar flight). Deterministic in
     (cfg.seed, chunk_seed)."""
     rng = np.random.default_rng([cfg.seed, chunk_seed])
-    wc = WordConf(cfg.profile)
-    p_drop, p_err = _cs_noise(cfg.profile)
-    ncfg = NoiseConfig(profile=cfg.profile, phrase_variant_p=cfg.phrase_variant_p,
-                       keyword_dropout_p=cfg.keyword_dropout_p)
+    recs, weights = [], []
+    for name, w in parse_mixture(cfg.mixture or cfg.profile):
+        p_drop, p_err = _cs_noise(name)
+        recs.append({"name": name, "wc": WordConf(name), "p_drop": p_drop, "p_err": p_err,
+                     "ncfg": NoiseConfig(profile=name, phrase_variant_p=cfg.phrase_variant_p,
+                                         keyword_dropout_p=cfg.keyword_dropout_p)})
+        weights.append(w)
+    weights = np.asarray(weights) / np.sum(weights)
+    R = dict(recs[0])                     # the recognizer of the message being written
+
+    def pick():
+        """Draw the recognizer for the next message (no draw for a single profile, so
+        single-profile builds are unchanged)."""
+        if len(recs) > 1:
+            R.update(recs[int(rng.choice(len(recs), p=weights))])
     rows = meta.to_dict("records")
     man_rows = pool.to_dict("records")
     concurrent = cfg.distractors == "concurrent" and {"t0", "icao24"} <= set(pool.columns)
@@ -321,22 +351,23 @@ def generate(meta: pd.DataFrame, pool: pd.DataFrame, cfg: MessageConfig,
                     "text": heard, "said": said, "status": status,
                     "atom_lateral": z[0], "atom_vertical": z[1], "atom_speed": z[2],
                     "n_word_errors": int(err.sum()),
-                    "kappa": wc.sample(err, rng)})
+                    "recognizer": R["name"], "kappa": R["wc"].sample(err, rng)})
 
     def emit_swap(r, own_cs, pool, steady):
         """The window's own instruction (maneuver) or maintain clause (steady) under another
         aircraft's callsign, heard (never dropped: the callsign is the only cue)."""
         for d in range(cfg.draws_aux):
+            pick()
             o = distractor(r)
             other_cs = (" ".join(confusable(own_cs.split(), rng)) if rng.random() < 0.5
                         else telephony(o["callsign"]).lower())
             if other_cs == own_cs:
                 other_cs = " ".join(confusable(own_cs.split(), rng))
-            cs_h = _heard_callsign(other_cs, 0.0, p_err, rng)
+            cs_h = _heard_callsign(other_cs, 0.0, R["p_err"], rng)
             if cs_h == own_cs or other_cs == own_cs:
                 continue
             if r["kind"] == "maneuver":
-                n = corrupt_segment(_seg(r), ncfg, rng)
+                n = corrupt_segment(_seg(r), R["ncfg"], rng)
                 b_s = segment_directive(_seg(r), spoken=True).rstrip(".")
                 b_h = n["noisy_directive"].rstrip(".")
             elif steady:
@@ -358,7 +389,8 @@ def generate(meta: pd.DataFrame, pool: pd.DataFrame, cfg: MessageConfig,
             z = (r["atom_lateral"], r["atom_vertical"], r["atom_speed"])
             seg = _seg(r)
             for d in range(cfg.draws_own):
-                n = corrupt_segment(seg, ncfg, rng)
+                pick()
+                n = corrupt_segment(seg, R["ncfg"], rng)
                 said_body = segment_directive(seg, spoken=True).rstrip(".")
                 heard_body = n["noisy_directive"].rstrip(".")
                 zz = list(z)
@@ -371,7 +403,7 @@ def generate(meta: pd.DataFrame, pool: pd.DataFrame, cfg: MessageConfig,
                 if cfg.handoff > 0 and rng.random() < cfg.handoff / 4:
                     h = handoff_phrase(rng, freq_only=True)
                     said_body, heard_body = f"{said_body}, {h}", f"{heard_body}, {h}"
-                cs_h = _heard_callsign(own_cs, p_drop, p_err, rng)
+                cs_h = _heard_callsign(own_cs, R["p_drop"], R["p_err"], rng)
                 cs_s, cs_h, said_body, heard_body = _real(own_cs, cs_h, said_body, heard_body,
                                                           r.get("wake"), cfg.real_phrasing, rng)
                 ctx_seed = int(rng.integers(1 << 30))
@@ -382,33 +414,36 @@ def generate(meta: pd.DataFrame, pool: pd.DataFrame, cfg: MessageConfig,
                 emit(r, "own", d, said, heard, 0, zz)
         elif steady:
             for d in range(cfg.draws_aux):
+                pick()
                 ax = str(rng.choice(steady))
                 clause = _maintain_clause(ax, r, rng)
                 zz = [A.NONE] * 3
                 zz[["lateral", "vertical", "speed"].index(ax)] = A.MAINTAIN
-                cs_h = _heard_callsign(own_cs, p_drop, p_err, rng)
+                cs_h = _heard_callsign(own_cs, R["p_drop"], R["p_err"], rng)
                 cs_s, cs_h, cl_s, cl_h = _real(own_cs, cs_h, clause, clause, r.get("wake"),
                                                cfg.real_phrasing, rng)
                 emit(r, "maintain", d, f"{cs_s} {cl_s}", f"{cs_h} {cl_h}".strip(), 0, zz)
         for d in range(cfg.draws_aux):
+            pick()
             body = str(rng.choice(NON_MOTION + NON_MOTION_REAL if cfg.real_phrasing > 0
                                   else NON_MOTION))
             if cfg.handoff > 0 and rng.random() < cfg.handoff:
                 body = handoff_phrase(rng)
-            cs_h = _heard_callsign(own_cs, p_drop, p_err, rng)
+            cs_h = _heard_callsign(own_cs, R["p_drop"], R["p_err"], rng)
             cs_s, cs_h, b_s, b_h = _real(own_cs, cs_h, body, body, r.get("wake"),
                                          cfg.real_phrasing, rng)
             emit(r, "own_other", d, f"{cs_s} {b_s}", f"{cs_h} {b_h}".strip(), 1,
                  [A.NONE] * 3)
         for d in range(cfg.draws_aux):
+            pick()
             o = distractor(r)
             other_cs = (" ".join(confusable(own_cs.split(), rng)) if rng.random() < 0.5
                         else telephony(o["callsign"]).lower())
             if other_cs == own_cs:
                 other_cs = " ".join(confusable(own_cs.split(), rng))
             seg = _seg(o)
-            n = corrupt_segment(seg, ncfg, rng)
-            cs_h = _heard_callsign(other_cs, p_drop, p_err, rng)
+            n = corrupt_segment(seg, R["ncfg"], rng)
+            cs_h = _heard_callsign(other_cs, R["p_drop"], R["p_err"], rng)
             b_s = segment_directive(seg, spoken=True).rstrip(".")
             b_h = n["noisy_directive"].rstrip(".")
             if cfg.handoff > 0 and rng.random() < cfg.handoff / 2:
@@ -477,13 +512,19 @@ def build(data_dir, cfg: MessageConfig = MessageConfig(), workers=8):
     summary = {
         "config": asdict(cfg), "n_messages": len(msgs), "vocab": len(vocab),
         "unknown_token_frac": float((toks == 1).sum() / max((toks > 0).sum(), 1)),
-        "word_conf_fitted": WordConf(cfg.profile).fitted,
+        "word_conf_fitted": all(WordConf(n).fitted for n, _ in parse_mixture(cfg.mixture or cfg.profile)),
         "by_variant": msgs["variant"].value_counts().to_dict(),
         "truncated_frac": float((msgs["text"].map(lambda s: len(tokenize(s)))
                                  > cfg.max_len).mean()),
         "word_error_rate": float(msgs["n_word_errors"].sum()
                                  / msgs["text"].map(lambda s: len(tokenize(s))).sum()),
     }
+    n_tok = msgs["text"].map(lambda s: len(tokenize(s)))
+    summary["by_recognizer"] = {
+        r: {"share": float((msgs["recognizer"] == r).mean()),
+            "word_error_rate": float(msgs.loc[msgs["recognizer"] == r, "n_word_errors"].sum()
+                                     / n_tok[msgs["recognizer"] == r].sum())}
+        for r in msgs["recognizer"].unique()}
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))
     return summary
@@ -510,8 +551,11 @@ def main():
     ap.add_argument("--handoff", type=float, default=0.0,
                     help="share of no-motion messages that are generated handoffs, squawks, "
                          "altimeter settings or traffic (0 = the fixed phrases only)")
+    ap.add_argument("--mixture", default="",
+                    help='recognizer mixture "name[:weight],...": each message takes all its '
+                         'noise and word confidences from one drawn recognizer')
     a = ap.parse_args()
-    build(a.data, MessageConfig(profile=a.profile, draws_own=a.draws_own, seed=a.seed,
+    build(a.data, MessageConfig(profile=a.profile, mixture=a.mixture, draws_own=a.draws_own, seed=a.seed,
                                 distractors=a.distractors, distractor_dt=a.distractor_dt,
                                 tag=a.tag, vocab_from=a.vocab_from, vocab_extend=a.vocab_extend,
                                 swap=a.swap, real_phrasing=a.real_phrasing,

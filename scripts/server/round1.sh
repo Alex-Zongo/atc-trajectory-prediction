@@ -14,18 +14,23 @@
 #   bash scripts/server/round1.sh            # every stage, in order
 #   bash scripts/server/round1.sh <stage>    # one stage
 # Stages and what they need:
-#   sbm          new SBM (40k + 10k steps)                 -
+#   sbm          new SBM (60k + 20k steps)                 -
 #   sbm_noavail  the same SBM without the availability flag -
 #   ctp          instruction-conditioned CTP (60k)         -
 #   hist         ADS-B only CTP (60k)                      -
-#   text         fair transcript-conditioned CTP (60k)     -
+#   text         fair transcript-conditioned CTP (100k)    -
 #   text_init    the same, text encoder from the new SBM   sbm
-#   eval         every comparison on the test split        all of the above
+#   ablation     sine-basis flow and mixture-density model   -
+#   eval         every comparison, per sampling seed       all of the above
 #   delay        delay analyses                            eval
 # The first five are independent: on several GPUs run them at once, e.g.
-#   for s in sbm sbm_noavail ctp hist text; do
+#   for s in sbm sbm_noavail ctp hist text ablation; do
 #     CUDA_VISIBLE_DEVICES=$((i++)) bash scripts/server/round1.sh $s > logs/$s.log 2>&1 &
 #   done; wait
+#
+# Training is single-seed: seeds matter for a new training algorithm, not for this paper.
+# Evaluation repeats over sampling seeds (EVAL_SEEDS) and is paired with a bootstrap over
+# test messages for intervals.
 #
 # Set WANDB="--wandb --wandb-group round1" to log to Weights & Biases.
 set -euo pipefail
@@ -57,7 +62,7 @@ run() { echo "+ $*"; "$@"; }
 want() { [[ $STAGE == all || $STAGE == "$1" ]]; }
 
 # ---------------------------------------------------------------- SBM, as the arXiv chain:
-# 40k steps on jacktol_cs from scratch, then 10k steps on jacktol_ho at a lower rate.
+# jacktol_cs from scratch, then jacktol_ho at a lower rate (steps above).
 sbm_chain() {   # out_cs out_ho extra-args...
   local cs=$1 ho=$2; shift 2
   run $PY -m atc_forecast.training.sbm_v2 --data $DATA --profile jacktol_cs --out $cs \
@@ -85,6 +90,17 @@ want text && run $PY -m atc_forecast.training.traj_v2 $TEXT_ARGS --out $TEXT $WA
 want text_init && run $PY -m atc_forecast.training.traj_v2 $TEXT_ARGS --init-sbm $SBM \
     --out $TEXT_INIT $WANDB
 
+# ---------------------------------------------------------------- ablation: trajectory model
+# The PCA flow ($CTP) against a sine basis with the same number of shapes per axis and a
+# mixture-density model on the same coefficients (same conditioning and training settings).
+# The sampler comparison (32 Heun steps) needs no training and runs in the eval stage.
+if want ablation; then
+  run $PY -m atc_forecast.training.traj_v2 $CTP_ARGS --steps $CTP_STEPS --condition atoms \
+      --basis sine --p-null 0.2 --p-maintain 0.2 --out $RUNS/ctp_sine_s$S.pt $WANDB
+  run $PY -m atc_forecast.training.traj_v2 $CTP_ARGS --steps $CTP_STEPS --condition atoms \
+      --model mdn --n-comp 8 --p-null 0.2 --p-maintain 0.2 --out $RUNS/mdn_s$S.pt $WANDB
+fi
+
 # ---------------------------------------------------------------- evaluation (test split)
 # 5,000 test windows, K = 12, S = 6, beam 16, 12 Euler steps: the arXiv protocol.
 EVAL="--data $DATA --profile $EVAL_PROFILE --split test --n 5000 --k 12 --s 6 --beam 16 --nfe 12"
@@ -110,6 +126,23 @@ if want eval; then
     run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM0 --ctp $CTP \
         --constrain --no-conf --only composed mode \
         --out $RES/eval_noconf_noavail_e$E.json --per-message $RES/eval_noconf_noavail_e$E.npz $WANDB
+  done
+  # trajectory-model ablation, per sampling seed: semantic label and SBM sampling
+  if [[ -f $RUNS/mdn_s$S.pt ]]; then
+    for E in $EVAL_SEEDS; do
+      run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM \
+          --ctp $RUNS/ctp_sine_s$S.pt --constrain --only oracle composed mode \
+          --out $RES/eval_abl_sine_e$E.json --per-message $RES/eval_abl_sine_e$E.npz $WANDB
+      run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM \
+          --mdn $RUNS/mdn_s$S.pt --constrain --only mdn_oracle mdn_composed \
+          --out $RES/eval_abl_mdn_e$E.json --per-message $RES/eval_abl_mdn_e$E.npz $WANDB
+    done
+  fi
+  # sampler: the same PCA flow with 32 Heun steps
+  for E in $EVAL_SEEDS; do
+    run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
+        --constrain --method heun --nfe 32 --only oracle composed mode \
+        --out $RES/eval_abl_heun32_e$E.json --per-message $RES/eval_abl_heun32_e$E.npz $WANDB
   done
 fi
 

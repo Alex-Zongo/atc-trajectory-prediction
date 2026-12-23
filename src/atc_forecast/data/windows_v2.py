@@ -14,7 +14,9 @@ What changed from v1 (data/windows.py), and why:
                     roll-out, level-off or end of a speed change) and boundaries without a
                     contiguous previous segment give no maneuver window. Each instructed
                     channel's target is where that channel's own motion ends, which can be a
-                    later segment than the one starting at the onset.
+                    later segment than the one starting at the onset. Motions starting within
+                    8 s of each other are one combined instruction, and speed-only
+                    instructions are dropped (instructed_channels).
   refined onset     (dataset v3) the segment boundary comes from 1 deg/s (and the vertical and
                     speed equivalents) on an 11-point smoothed signal after merging runs under
                     15 s, which places it a median 0.9 s and often several seconds after the
@@ -59,10 +61,17 @@ from . import atoms as A
 from .frames import CTX_FEATURES, HIST_FEATURES, make_features, pca_basis, step_scale
 from .legs import build_leg_summary, build_segment_dataset
 from .resample import REJECT_REASONS, WindowSpec, gather, prepare_track, resample
+from .segmentation import SegParams
 
 RAW_PAD = 100
 CHUNK = 4096
 CONTIG_S = 30.0          # previous segment within this many seconds: the boundary is an onset
+MERGE_S = 10.0           # motions starting this close together came from one transmission
+SEG_PARAMS = SegParams(per_channel=True)
+MIN_ALT_STEP_FT = 300.0  # an instructed altitude lies at least this far beyond the start altitude
+APPROACH_FT = 1500.0     # a descent ending below this is the final approach, not an instruction
+MIN_SPD_STEP_KT = 10.0   # an instructed speed lies at least this far beyond the start speed
+TURN_RANGE_DEG = (10.0, 210.0)  # an instructed heading lies this far round in the turn direction
 CHANNELS = {             # channel: (idle state, exit column, rate thresholds high / quiet)
     "lateral": ("S", "hdg_exit", (1.0, 0.3)),          # deg/s
     "vertical": ("level", "alt_exit_ft", (2.5, 1.0)),  # m/s
@@ -72,38 +81,123 @@ ROLLIN_MAX_S = 8          # a roll-in, pitch change or thrust change takes secon
 SIGN = {"R": 1, "L": -1, "climb": 1, "descend": -1, "accel": 1, "decel": -1}
 
 
-def instructed_channels(seg: pd.DataFrame) -> pd.DataFrame:
+def instructed_channels(seg: pd.DataFrame, merge_s: float = MERGE_S,
+                        speed_only: str = "drop") -> pd.DataFrame:
     """Per segment: which channels start at its onset, and each one's target.
 
     Adds instr_<channel> (the state if that channel starts here, else its idle state),
     instr_<exit column> (the exit value of the channel's own run, followed through later
-    contiguous segments while the channel keeps that state) and has_onset (a contiguous
-    previous segment exists, so the boundary is an observed change). seg is sorted by leg
-    and segment index."""
+    contiguous segments while the channel keeps that state), has_onset (a contiguous
+    previous segment exists, so the boundary is an observed change), n_instructed and
+    speed_only_dropped. seg is sorted by leg and segment index.
+
+    Near-simultaneous starts: a controller often gives two motions in one transmission
+    ("turn left heading 270, descend and maintain 5,000") and the aircraft starts them a few
+    seconds apart. With per-channel segmentation each start is its own boundary, so channels
+    that start in a contiguous later segment within merge_s seconds join this segment's
+    instruction and are removed from the later one.
+
+    Heading targets: the exit track rounded to 5 deg must lie TURN_RANGE_DEG round from the
+    track where the turn starts, in the turn direction. Smaller is a heading correction,
+    larger is an orbit or circling, which controllers do not give as a heading.
+
+    Channels that start but fail these checks, or the speed-only rule, are recorded in
+    uninstr_<channel>: windows before them are uninstructed windows (see _requests).
+
+    Altitude targets: the target rounded to thousands of feet must lie at least
+    MIN_ALT_STEP_FT beyond the altitude where the climb or descent starts, and a descent
+    ending below APPROACH_FT is the final approach. Otherwise the vertical channel is not
+    instructed (alt_dropped).
+
+    Speed-only instructions (speed_only="drop"): a change of ground speed alone is mostly
+    not an instruction. About 60 % of them are acceleration in a climb or deceleration in a
+    descent (procedures such as 250 kt below 10,000 ft, and wind), so a segment whose only
+    instructed channel is speed gives no maneuver window. Speed stays instructed together
+    with a turn or a climb or descent."""
     seg = seg.copy()
+    n = len(seg)
     leg = seg["leg_id"].to_numpy()
     ts, te = seg["t_start"].to_numpy(float), seg["t_end"].to_numpy(float)
-    prev_ok = np.zeros(len(seg), bool)
+    prev_ok = np.zeros(n, bool)
     prev_ok[1:] = (leg[1:] == leg[:-1]) & (ts[1:] - te[:-1] <= CONTIG_S)
-    next_ok = np.zeros(len(seg), bool)
+    next_ok = np.zeros(n, bool)
     next_ok[:-1] = prev_ok[1:]
     seg["has_onset"] = prev_ok
+    start, state, target = {}, {}, {}
     for ch, (idle, col, _) in CHANNELS.items():
         st = seg[ch].to_numpy().astype(str)
         x = seg[col].to_numpy(float)
-        same_next = np.zeros(len(seg), bool)
+        same_next = np.zeros(n, bool)
         same_next[:-1] = next_ok[:-1] & (st[1:] == st[:-1])
         run_exit = x.copy()                       # exit value at the end of the channel's run
-        for i in range(len(seg) - 2, -1, -1):
+        for i in range(n - 2, -1, -1):
             if same_next[i]:
                 run_exit[i] = run_exit[i + 1]
-        prev_st = np.empty(len(seg), object)
+        prev_st = np.empty(n, object)
         prev_st[0] = None
         prev_st[1:] = st[:-1]
-        starts = (st != idle) & prev_ok & (st != prev_st)
-        seg[f"instr_{ch}"] = np.where(starts, st, idle)
-        seg[f"instr_{col}"] = np.where(starts, run_exit, x)
-    seg["n_instructed"] = sum((seg[f"instr_{c}"] != CHANNELS[c][0]).astype(int) for c in CHANNELS)
+        start[ch] = (st != idle) & prev_ok & (st != prev_st)
+        state[ch], target[ch] = st.astype(object), run_exit
+    # merge channels starting in contiguous later segments within merge_s
+    merged = np.zeros(n, int)
+    entry = seg["alt_entry_ft"].to_numpy(float).copy()   # altitude where the climb/descent starts
+    hentry = seg["hdg_entry"].to_numpy(float).copy() if "hdg_entry" in seg else \
+        np.full(n, np.nan)
+    sentry = seg["spd_entry_kt"].to_numpy(float).copy() if "spd_entry_kt" in seg else \
+        np.full(n, np.nan)
+    if merge_s > 0:
+        any_start = np.any([start[c] for c in CHANNELS], 0)
+        for i in np.where(any_start)[0]:
+            j = i + 1
+            while j < n and prev_ok[j] and ts[j] - ts[i] <= merge_s:
+                for c in CHANNELS:
+                    if start[c][j] and not start[c][i]:
+                        start[c][i], start[c][j] = True, False
+                        state[c][i], target[c][i] = state[c][j], target[c][j]
+                        if c == "vertical":
+                            entry[i] = entry[j]
+                        if c == "speed":
+                            sentry[i] = sentry[j]
+                        if c == "lateral":
+                            hentry[i] = hentry[j]
+                        merged[i] += 1
+                j += 1
+    # altitude: ATC assigns thousands of feet, so the rounded target must lie beyond the
+    # altitude where the motion starts, and a descent ending near the ground is the approach
+    v = start["vertical"]
+    sgn = np.where(state["vertical"] == "climb", 1.0, -1.0)
+    tgt = np.round(target["vertical"] / 1000.0) * 1000.0
+    ok = (sgn * (tgt - entry) >= MIN_ALT_STEP_FT) & ~((sgn < 0) & (target["vertical"] < APPROACH_FT))
+    alt_dropped = v & ~ok
+    start["vertical"] = v & ok
+    la = start["lateral"]
+    lsg = np.where(state["lateral"] == "R", 1.0, -1.0)
+    htgt = np.round(target["lateral"] / 5.0) * 5.0
+    turn = np.mod(lsg * (htgt - hentry), 360.0)
+    lok = np.isnan(hentry) | ((turn >= TURN_RANGE_DEG[0]) & (turn <= TURN_RANGE_DEG[1]))
+    start["lateral"] = la & lok
+    sp = start["speed"]
+    ssg = np.where(state["speed"] == "accel", 1.0, -1.0)
+    stgt = np.round(target["speed"] / 10.0) * 10.0
+    sok = np.isnan(sentry) | (ssg * (stgt - sentry) >= MIN_SPD_STEP_KT)
+    start["speed"] = sp & sok
+    filtered = {"lateral": la & ~lok, "vertical": alt_dropped, "speed": sp & ~sok}
+    dropped = np.zeros(n, bool)
+    if speed_only == "drop":
+        dropped = start["speed"] & ~start["lateral"] & ~start["vertical"]
+        start["speed"] = start["speed"] & ~dropped
+    for ch, (idle, col, _) in CHANNELS.items():
+        seg[f"instr_{ch}"] = np.where(start[ch], state[ch], idle)
+        seg[f"instr_{col}"] = np.where(start[ch], target[ch], seg[col].to_numpy(float))
+    seg["n_instructed"] = sum(start[c].astype(int) for c in CHANNELS)
+    seg["n_merged"] = merged
+    seg["speed_only_dropped"] = dropped
+    seg["alt_dropped"] = alt_dropped
+    for c in CHANNELS:                    # channels that start but are not instructed
+        f = filtered[c] | (dropped if c == "speed" else False)
+        seg[f"uninstr_{c}"] = np.where(f, state[c], CHANNELS[c][0])
+    seg["n_uninstructed"] = sum((seg[f"uninstr_{c}"] != CHANNELS[c][0]).astype(int)
+                                for c in CHANNELS)
     return seg
 
 
@@ -177,14 +271,21 @@ def leg_split(leg_ids, val_frac=0.1, test_frac=0.1) -> np.ndarray:
 
 
 def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
-    """Prediction times: delayed maneuver onsets and points inside steady segments."""
+    """Prediction times: delayed maneuver onsets, delayed onsets of uninstructed motion, and
+    points inside steady segments."""
     seg = seg.sort_values(["leg_id", "seg_idx"]).reset_index(drop=True)
     man = seg[seg["is_maneuver"] & seg["has_onset"] & (seg["n_instructed"] > 0)]
+    # uninstructed: a motion starts but no instruction is plausible (approach descent,
+    # altitude or heading adjustment, speed alone), so the CTP sees motion start unannounced
+    uni = seg[seg["is_maneuver"] & seg["has_onset"] & (seg["n_instructed"] == 0)
+              & (seg["n_uninstructed"] > 0)]
     rows = []
-    for d in range(cfg.delays):
-        delta = rng.uniform(cfg.delay_lo, cfg.delay_hi, len(man))
-        rows.append(pd.DataFrame({"seg_row": man.index, "kind": "maneuver", "draw": d,
-                                  "delta": delta, "t0": man["t_start"].to_numpy() - delta}))
+    # one delay draw per uninstructed onset (three per maneuver), so they stay a minority
+    for kind, src, nd in (("maneuver", man, cfg.delays), ("uninstructed", uni, 1)):
+        for d in range(nd):
+            delta = rng.uniform(cfg.delay_lo, cfg.delay_hi, len(src))
+            rows.append(pd.DataFrame({"seg_row": src.index, "kind": kind, "draw": d,
+                                      "delta": delta, "t0": src["t_start"].to_numpy() - delta}))
     st = seg[~seg["is_maneuver"]]
     n = np.clip((st["duration_s"] // cfg.steady_every_s).astype(int), 1, cfg.steady_max)
     rep = st.loc[st.index.repeat(n)]
@@ -198,7 +299,7 @@ def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
     # t0 (steady windows): where an unannounced maneuver may start inside the future.
     onsets = man.groupby("leg_id")["t_start"].apply(np.sort).to_dict()
     legs = seg["leg_id"].to_numpy()[req["seg_row"]]
-    after = np.where(req["kind"] == "maneuver",
+    after = np.where(req["kind"] != "steady",
                      seg["t_start"].to_numpy()[req["seg_row"]], req["t0"])
     nxt = np.array([o[np.searchsorted(o, a, side="right")] if (o := onsets.get(lg)) is not None
                     and np.searchsorted(o, a, side="right") < len(o) else np.inf
@@ -226,14 +327,14 @@ def build_day(path, cfg: BuildConfig, rng):
     if cfg.spec.altitude == "baro":
         # segmentation reads geo_altitude; give it pressure altitude instead
         raw = raw.assign(geo_altitude=raw["baro_altitude"])
-    seg = build_segment_dataset(raw)
+    seg = build_segment_dataset(raw, params=SEG_PARAMS)
     seg["leg_id"] = day + "_" + seg["leg_id"].astype(str)
     seg["day"] = day
     seg = seg.merge(build_leg_summary(seg)[["leg_id", "leg_type"]], on="leg_id", how="left")
     seg = seg.sort_values(["leg_id", "seg_idx"]).reset_index(drop=True)
     seg = instructed_channels(seg)
     req = _requests(seg, cfg, rng)
-    req["onset_seg"] = np.where(req["kind"] == "maneuver",
+    req["onset_seg"] = np.where(req["kind"] != "steady",
                                 seg["t_start"].to_numpy()[req["seg_row"]], np.nan)
     req["onset"] = req["onset_seg"]
     req["icao24"] = seg["icao24"].to_numpy()[req["seg_row"]]
@@ -244,11 +345,12 @@ def build_day(path, cfg: BuildConfig, rng):
     for ic, r in req.groupby("icao24", sort=False):
         tr = prepare_track(groups[ic], cfg.spec.altitude) if ic in groups else None
         if tr is not None:                        # refined onsets, then t0 = onset - delta
-            mr = r[r["kind"] == "maneuver"]
-            for sr_i, g in mr.groupby("seg_row"):
+            mr = r[r["kind"] != "steady"]
+            for (sr_i, kd), g in mr.groupby(["seg_row", "kind"]):
                 srow = seg.loc[sr_i]
-                starting = [(c, srow[f"instr_{c}"]) for c in CHANNELS
-                            if srow[f"instr_{c}"] != CHANNELS[c][0]]
+                pre = "instr" if kd == "maneuver" else "uninstr"
+                starting = [(c, srow[f"{pre}_{c}"]) for c in CHANNELS
+                            if srow[f"{pre}_{c}"] != CHANNELS[c][0]]
                 on = refine_onset(tr, float(srow["t_start"]), starting)
                 req.loc[g.index, "onset"] = on
                 req.loc[g.index, "t0"] = on - req.loc[g.index, "delta"]
@@ -288,6 +390,8 @@ def build_day(path, cfg: BuildConfig, rng):
         "instr_lateral": sr["instr_lateral"], "instr_vertical": sr["instr_vertical"],
         "instr_speed": sr["instr_speed"], "instr_hdg_exit": sr["instr_hdg_exit"],
         "instr_alt_exit_ft": sr["instr_alt_exit_ft"], "instr_spd_exit_kt": sr["instr_spd_exit_kt"],
+        "uninstr_lateral": sr["uninstr_lateral"], "uninstr_vertical": sr["uninstr_vertical"],
+        "uninstr_speed": sr["uninstr_speed"],
         "phase": sr["phase"], "leg_type": sr["leg_type"],
         "wake": sr["wake"], "engine_class": sr["engine_class"], "n_engines": sr["n_engines"],
         "typecode": sr["typecode"], "ac_class": sr["ac_class"],
