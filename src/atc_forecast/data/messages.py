@@ -249,6 +249,14 @@ def _real(cs, cs_heard, body_said, body_heard, wake, p, rng):
 
 
 def _seg(row) -> dict:
+    """What the instruction says. Dataset v3 windows carry the instructed channels (only
+    those starting at the onset, with the target where each channel's motion ends,
+    windows_v2.instructed_channels); v2 windows fall back to the segment's states."""
+    if "instr_lateral" in row and isinstance(row["instr_lateral"], str):
+        return {"lateral": row["instr_lateral"], "vertical": row["instr_vertical"],
+                "speed": row["instr_speed"], "hdg_exit": row["instr_hdg_exit"],
+                "alt_exit_ft": row["instr_alt_exit_ft"], "spd_exit_kt": row["instr_spd_exit_kt"],
+                "callsign": row["callsign"]}
     return {"lateral": row["lateral"], "vertical": row["vertical"], "speed": row["speed"],
             "hdg_exit": row["hdg_exit"], "alt_exit_ft": row["alt_exit_ft"],
             "spd_exit_kt": row["spd_exit_kt"], "callsign": row["callsign"]}

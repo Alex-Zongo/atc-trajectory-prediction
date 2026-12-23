@@ -6,6 +6,20 @@ What changed from v1 (data/windows.py), and why:
 
   prediction time   t0 = onset - delta, delta ~ U(2, 12) s, three draws per maneuver. The
                     message precedes the maneuver; v1 put t0 at the onset itself.
+  instructed        (dataset v3) a message instructs only the channels that START at the
+  channels          onset (instructed_channels). The segmenter cuts a track wherever any of
+                    lateral, vertical or speed changes, so a segment boundary can be a level-off
+                    in the middle of a turn: the turn is then already visible in the history
+                    and its instruction came earlier. Boundaries where nothing starts (only a
+                    roll-out, level-off or end of a speed change) and boundaries without a
+                    contiguous previous segment give no maneuver window. Each instructed
+                    channel's target is where that channel's own motion ends, which can be a
+                    later segment than the one starting at the onset.
+  refined onset     (dataset v3) the segment boundary comes from 1 deg/s (and the vertical and
+                    speed equivalents) on an 11-point smoothed signal after merging runs under
+                    15 s, which places it a median 0.9 s and often several seconds after the
+                    motion really begins. refine_onset walks back on a 1 Hz signal to the last
+                    second the channel was quiet, and t0 is placed before that.
   steady windows    t0 inside steady segments too, so "nothing commanded" is not the same
                     as "nothing happening".
   full futures      every window has all 60 future seconds; nothing is cut at the next
@@ -48,6 +62,97 @@ from .resample import REJECT_REASONS, WindowSpec, gather, prepare_track, resampl
 
 RAW_PAD = 100
 CHUNK = 4096
+CONTIG_S = 30.0          # previous segment within this many seconds: the boundary is an onset
+CHANNELS = {             # channel: (idle state, exit column, rate thresholds high / quiet)
+    "lateral": ("S", "hdg_exit", (1.0, 0.3)),          # deg/s
+    "vertical": ("level", "alt_exit_ft", (2.5, 1.0)),  # m/s
+    "speed": ("const", "spd_exit_kt", (0.5, 0.2)),     # m/s^2
+}
+ROLLIN_MAX_S = 8          # a roll-in, pitch change or thrust change takes seconds, not longer
+SIGN = {"R": 1, "L": -1, "climb": 1, "descend": -1, "accel": 1, "decel": -1}
+
+
+def instructed_channels(seg: pd.DataFrame) -> pd.DataFrame:
+    """Per segment: which channels start at its onset, and each one's target.
+
+    Adds instr_<channel> (the state if that channel starts here, else its idle state),
+    instr_<exit column> (the exit value of the channel's own run, followed through later
+    contiguous segments while the channel keeps that state) and has_onset (a contiguous
+    previous segment exists, so the boundary is an observed change). seg is sorted by leg
+    and segment index."""
+    seg = seg.copy()
+    leg = seg["leg_id"].to_numpy()
+    ts, te = seg["t_start"].to_numpy(float), seg["t_end"].to_numpy(float)
+    prev_ok = np.zeros(len(seg), bool)
+    prev_ok[1:] = (leg[1:] == leg[:-1]) & (ts[1:] - te[:-1] <= CONTIG_S)
+    next_ok = np.zeros(len(seg), bool)
+    next_ok[:-1] = prev_ok[1:]
+    seg["has_onset"] = prev_ok
+    for ch, (idle, col, _) in CHANNELS.items():
+        st = seg[ch].to_numpy().astype(str)
+        x = seg[col].to_numpy(float)
+        same_next = np.zeros(len(seg), bool)
+        same_next[:-1] = next_ok[:-1] & (st[1:] == st[:-1])
+        run_exit = x.copy()                       # exit value at the end of the channel's run
+        for i in range(len(seg) - 2, -1, -1):
+            if same_next[i]:
+                run_exit[i] = run_exit[i + 1]
+        prev_st = np.empty(len(seg), object)
+        prev_st[0] = None
+        prev_st[1:] = st[:-1]
+        starts = (st != idle) & prev_ok & (st != prev_st)
+        seg[f"instr_{ch}"] = np.where(starts, st, idle)
+        seg[f"instr_{col}"] = np.where(starts, run_exit, x)
+    seg["n_instructed"] = sum((seg[f"instr_{c}"] != CHANNELS[c][0]).astype(int) for c in CHANNELS)
+    return seg
+
+
+def _movavg(x, k=5):
+    if len(x) < k:
+        return x
+    return np.convolve(np.pad(x, k // 2, mode="edge"), np.ones(k) / k, mode="valid")
+
+
+def refine_onset(track: dict, tb: float, starting: list) -> float:
+    """Earliest start of the starting channels around the segment boundary tb (s).
+
+    On a 1 Hz grid with a 5 s moving average: for each channel, take the run where its rate,
+    signed in the instructed direction, exceeds the high threshold nearest to tb (first at or
+    after tb within 12 s, else last before tb within 10 s), and walk back to the last second
+    at which it was below the quiet threshold, at most ROLLIN_MAX_S: a slow drift before a
+    turn is not the pilot's response. Returns tb when the track does not cover
+    the search span or no channel shows its run."""
+    t = track["t"]
+    tt = np.arange(np.floor(tb) - 25, np.floor(tb) + 13, 1.0)
+    if t[0] > tt[0] or t[-1] < tt[-1]:
+        return tb
+    sig = {}
+    hdg = np.degrees(np.unwrap(np.arctan2(track["ve"], track["vn"])))
+    sig["lateral"] = np.gradient(_movavg(np.interp(tt, t, hdg)))
+    vz = track["vz"]
+    if np.isnan(vz).mean() > 0.2:
+        vz = np.gradient(track["z"], t)
+    ok = ~np.isnan(vz)
+    sig["vertical"] = _movavg(np.interp(tt, t[ok], vz[ok]))
+    sig["speed"] = np.gradient(_movavg(np.interp(tt, t, np.hypot(track["ve"], track["vn"]))))
+    onsets = []
+    for ch, state in starting:
+        hi, lo = CHANNELS[ch][2]
+        r = SIGN[state] * sig[ch]
+        ib = int(np.searchsorted(tt, tb))
+        after = np.where(r[ib:] >= hi)[0]
+        if len(after):
+            i = ib + after[0]
+        else:
+            before = np.where(r[max(ib - 10, 0):ib] >= hi)[0]
+            if not len(before):
+                continue
+            i = max(ib - 10, 0) + before[-1]
+        i_hi = i
+        while i > 0 and r[i - 1] > lo and i_hi - (i - 1) <= ROLLIN_MAX_S:
+            i -= 1
+        onsets.append(tt[i])
+    return float(max(min(onsets), tb - 20.0)) if onsets else tb
 
 
 @dataclass(frozen=True)
@@ -74,7 +179,7 @@ def leg_split(leg_ids, val_frac=0.1, test_frac=0.1) -> np.ndarray:
 def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
     """Prediction times: delayed maneuver onsets and points inside steady segments."""
     seg = seg.sort_values(["leg_id", "seg_idx"]).reset_index(drop=True)
-    man = seg[seg["is_maneuver"]]
+    man = seg[seg["is_maneuver"] & seg["has_onset"] & (seg["n_instructed"] > 0)]
     rows = []
     for d in range(cfg.delays):
         delta = rng.uniform(cfg.delay_lo, cfg.delay_hi, len(man))
@@ -98,15 +203,16 @@ def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
     nxt = np.array([o[np.searchsorted(o, a, side="right")] if (o := onsets.get(lg)) is not None
                     and np.searchsorted(o, a, side="right") < len(o) else np.inf
                     for lg, a in zip(legs, after)])
-    req["next_onset_rel"] = nxt - req["t0"]
+    req["next_onset"] = nxt                       # absolute; relative to t0 once t0 is final
     return req
 
 
 def _labels(seg_rows: pd.DataFrame, kind) -> dict:
+    """Instruction representations from the instructed channels (instructed_channels)."""
     man = (np.asarray(kind) == "maneuver")
-    lat = A.lateral_atom(seg_rows["lateral"], seg_rows["hdg_exit"])
-    ver = A.vertical_atom(seg_rows["vertical"], seg_rows["alt_exit_ft"])
-    spd = A.speed_atom(seg_rows["speed"], seg_rows["spd_exit_kt"])
+    lat = A.lateral_atom(seg_rows["instr_lateral"], seg_rows["instr_hdg_exit"])
+    ver = A.vertical_atom(seg_rows["instr_vertical"], seg_rows["instr_alt_exit_ft"])
+    spd = A.speed_atom(seg_rows["instr_speed"], seg_rows["instr_spd_exit_kt"])
     return {"atom_lateral": np.where(man, lat, A.NONE),
             "atom_vertical": np.where(man, ver, A.NONE),
             "atom_speed": np.where(man, spd, A.NONE)}
@@ -125,7 +231,11 @@ def build_day(path, cfg: BuildConfig, rng):
     seg["day"] = day
     seg = seg.merge(build_leg_summary(seg)[["leg_id", "leg_type"]], on="leg_id", how="left")
     seg = seg.sort_values(["leg_id", "seg_idx"]).reset_index(drop=True)
+    seg = instructed_channels(seg)
     req = _requests(seg, cfg, rng)
+    req["onset_seg"] = np.where(req["kind"] == "maneuver",
+                                seg["t_start"].to_numpy()[req["seg_row"]], np.nan)
+    req["onset"] = req["onset_seg"]
     req["icao24"] = seg["icao24"].to_numpy()[req["seg_row"]]
 
     groups = dict(tuple(raw.groupby("icao24", sort=False)))
@@ -133,6 +243,16 @@ def build_day(path, cfg: BuildConfig, rng):
     items = []
     for ic, r in req.groupby("icao24", sort=False):
         tr = prepare_track(groups[ic], cfg.spec.altitude) if ic in groups else None
+        if tr is not None:                        # refined onsets, then t0 = onset - delta
+            mr = r[r["kind"] == "maneuver"]
+            for sr_i, g in mr.groupby("seg_row"):
+                srow = seg.loc[sr_i]
+                starting = [(c, srow[f"instr_{c}"]) for c in CHANNELS
+                            if srow[f"instr_{c}"] != CHANNELS[c][0]]
+                on = refine_onset(tr, float(srow["t_start"]), starting)
+                req.loc[g.index, "onset"] = on
+                req.loc[g.index, "t0"] = on - req.loc[g.index, "delta"]
+            r = req.loc[r.index]
         it, rs = gather(tr, r["t0"].to_numpy(), cfg.spec)
         for x in rs:
             if x is not None:
@@ -159,10 +279,16 @@ def build_day(path, cfg: BuildConfig, rng):
     meta = pd.DataFrame({
         "day": day, "leg_id": sr["leg_id"], "seg_idx": sr["seg_idx"], "icao24": req["icao24"],
         "callsign": sr["callsign"], "kind": req["kind"], "draw": req["draw"],
-        "delta": req["delta"], "t0": req["t0"], "next_onset_rel": req["next_onset_rel"],
+        "delta": req["delta"], "t0": req["t0"],
+        "next_onset_rel": req["next_onset"] - req["t0"],
+        "onset": req["onset"], "onset_shift": req["onset"] - req["onset_seg"],
         "lateral": sr["lateral"], "vertical": sr["vertical"], "speed": sr["speed"],
         "hdg_exit": sr["hdg_exit"], "alt_exit_ft": sr["alt_exit_ft"],
-        "spd_exit_kt": sr["spd_exit_kt"], "phase": sr["phase"], "leg_type": sr["leg_type"],
+        "spd_exit_kt": sr["spd_exit_kt"],
+        "instr_lateral": sr["instr_lateral"], "instr_vertical": sr["instr_vertical"],
+        "instr_speed": sr["instr_speed"], "instr_hdg_exit": sr["instr_hdg_exit"],
+        "instr_alt_exit_ft": sr["instr_alt_exit_ft"], "instr_spd_exit_kt": sr["instr_spd_exit_kt"],
+        "phase": sr["phase"], "leg_type": sr["leg_type"],
         "wake": sr["wake"], "engine_class": sr["engine_class"], "n_engines": sr["n_engines"],
         "typecode": sr["typecode"], "ac_class": sr["ac_class"],
     })
@@ -227,7 +353,7 @@ def build(day_files, out_dir, cfg: BuildConfig = BuildConfig()):
     np.savez(out / "basis.npz", scale=scale, mean=mean, lateral_along=comps[0],
              lateral_right=comps[1], vertical=comps[2], coef_std=coef.std(0))
     manifest = {
-        "version": 2, "built": time.strftime("%Y-%m-%d %H:%M"),
+        "version": 3, "built": time.strftime("%Y-%m-%d %H:%M"),
         "config": asdict(cfg), "days": [Path(p).stem for p in sorted(day_files)],
         "n_windows": len(meta),
         "by_split": meta["split"].value_counts().to_dict(),
@@ -247,7 +373,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--adsb", default="data/adsb/adsb_*.parquet")
-    ap.add_argument("--out", default="data/v2")
+    ap.add_argument("--out", default="data/v3")
     ap.add_argument("--delays", type=int, default=3)
     ap.add_argument("--delay-lo", type=float, default=2.0)
     ap.add_argument("--delay-hi", type=float, default=12.0)

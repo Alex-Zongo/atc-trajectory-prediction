@@ -1,104 +1,122 @@
 #!/usr/bin/env bash
-# Round 1 of the journal revision: single seed, synthetic data only.
+# Round 1 of the journal revision: single seed, synthetic data, corrected dataset (data/v3).
 #
+#   dataset v3  a message instructs only the motion that starts after it, with that motion's
+#               own target, and the onset is placed where the motion really begins
+#               (data/windows_v2.py). Every model is retrained on it.
 #   fix 1  word confidence with an availability flag (SBM and transcript-conditioned CTP)
 #   fix 2  constrained decoding (evaluation switch, no training)
 #   fix 3  a fair transcript-conditioned baseline: same messages, vocabulary, callsign features
 #          and confidence handling as the SBM, trained fresh and initialized from the SBM
-#   fix 4  documentation only
-#   fix 9  response-delay analysis on the new per-message results
-#
-# Reused unchanged from the arXiv runs (copy them into runs/v2/):
-#   ctp_basis_atoms_zfix_s0.pt   CTP conditioned on instruction representations
-#   ctp_basis_none_s0.pt         ADS-B only
-#   sbm_jacktol_ho_s0.pt         arXiv SBM, the "without availability flag" comparison
+#   fix 9  response delay: scores by delay, and sample onsets against the true delay
 #
 # Usage, from the repository root:
-#   bash scripts/server/round1.sh            # every stage
-#   bash scripts/server/round1.sh sbm        # one stage: sbm | text | text_init | eval | delay
-# Stages sbm and text are independent and can run at the same time on two GPUs:
-#   CUDA_VISIBLE_DEVICES=0 bash scripts/server/round1.sh sbm &
-#   CUDA_VISIBLE_DEVICES=1 bash scripts/server/round1.sh text &
-# text_init and eval need the new SBM.
+#   bash scripts/server/round1.sh            # every stage, in order
+#   bash scripts/server/round1.sh <stage>    # one stage
+# Stages and what they need:
+#   sbm          new SBM (40k + 10k steps)                 -
+#   sbm_noavail  the same SBM without the availability flag -
+#   ctp          instruction-conditioned CTP (60k)         -
+#   hist         ADS-B only CTP (60k)                      -
+#   text         fair transcript-conditioned CTP (60k)     -
+#   text_init    the same, text encoder from the new SBM   sbm
+#   eval         every comparison on the test split        all of the above
+#   delay        delay analyses                            eval
+# The first five are independent: on several GPUs run them at once, e.g.
+#   for s in sbm sbm_noavail ctp hist text; do
+#     CUDA_VISIBLE_DEVICES=$((i++)) bash scripts/server/round1.sh $s > logs/$s.log 2>&1 &
+#   done; wait
 #
 # Set WANDB="--wandb --wandb-group round1" to log to Weights & Biases.
 set -euo pipefail
 
-DATA=${DATA:-data/v2}
+DATA=${DATA:-data/v3}
 RUNS=${RUNS:-runs/v3}
 RES=${RES:-results/v3}
-OLD=${OLD:-runs/v2}
-SEED=${SEED:-0}
+SEED=${SEED:-0}                       # one training run per model
+EVAL_SEEDS=${EVAL_SEEDS:-"0 1 2"}     # evaluation repeated with these sampling seeds
+# Training steps. The arXiv runs had converged for the instruction-conditioned and ADS-B-only
+# CTPs by 40k of 60k steps; the SBM stages and the transcript-conditioned CTP were still
+# improving slowly at the end, so they get more.
+SBM_CS_STEPS=${SBM_CS_STEPS:-60000}; SBM_HO_STEPS=${SBM_HO_STEPS:-20000}
+CTP_STEPS=${CTP_STEPS:-60000};       TEXT_STEPS=${TEXT_STEPS:-100000}
 P_NO_CONF=${P_NO_CONF:-0.3}          # share of training messages shown without word confidence
-EVAL_PROFILE=${EVAL_PROFILE:-jacktol} # test messages of the arXiv evaluation
+EVAL_PROFILE=${EVAL_PROFILE:-jacktol} # test messages, as in the arXiv evaluation
 WANDB=${WANDB:-}
 PY=${PY:-uv run python}
 STAGE=${1:-all}
 
 mkdir -p "$RUNS" "$RES"
-SBM_CS=$RUNS/sbm_cs_avail_s$SEED.pt
-SBM=$RUNS/sbm_ho_avail_s$SEED.pt
-TEXT=$RUNS/ctp_text_fair_s$SEED.pt
-TEXT_INIT=$RUNS/ctp_text_fair_init_s$SEED.pt
-CTP=$OLD/ctp_basis_atoms_zfix_s0.pt
-HIST=$OLD/ctp_basis_none_s0.pt
-SBM_OLD=$OLD/sbm_jacktol_ho_s0.pt
+S=$SEED
+SBM_CS=$RUNS/sbm_cs_avail_s$S.pt;       SBM=$RUNS/sbm_ho_avail_s$S.pt
+SBM0_CS=$RUNS/sbm_cs_noavail_s$S.pt;    SBM0=$RUNS/sbm_ho_noavail_s$S.pt
+CTP=$RUNS/ctp_atoms_s$S.pt;             HIST=$RUNS/ctp_none_s$S.pt
+TEXT=$RUNS/ctp_text_fair_s$S.pt;        TEXT_INIT=$RUNS/ctp_text_fair_init_s$S.pt
 
 run() { echo "+ $*"; "$@"; }
 want() { [[ $STAGE == all || $STAGE == "$1" ]]; }
 
 # ---------------------------------------------------------------- SBM, as the arXiv chain:
 # 40k steps on jacktol_cs from scratch, then 10k steps on jacktol_ho at a lower rate.
-if want sbm; then
-  run $PY -m atc_forecast.training.sbm_v2 --data $DATA --profile jacktol_cs --out $SBM_CS \
-      --factorization anyorder --cs-match --conf-avail --p-no-conf $P_NO_CONF \
-      --steps 40000 --batch 512 --lr 3e-4 --warmup 1000 --eval-every 4000 --seed $SEED $WANDB
-  run $PY -m atc_forecast.training.sbm_v2 --data $DATA --profile jacktol_ho --out $SBM \
-      --factorization anyorder --cs-match --conf-avail --p-no-conf $P_NO_CONF --init $SBM_CS \
-      --steps 10000 --batch 512 --lr 1e-4 --warmup 500 --eval-every 2000 --seed $SEED $WANDB
-fi
+sbm_chain() {   # out_cs out_ho extra-args...
+  local cs=$1 ho=$2; shift 2
+  run $PY -m atc_forecast.training.sbm_v2 --data $DATA --profile jacktol_cs --out $cs \
+      --factorization anyorder --cs-match "$@" \
+      --steps $SBM_CS_STEPS --batch 512 --lr 3e-4 --warmup 1000 --eval-every 4000 --seed $S $WANDB
+  run $PY -m atc_forecast.training.sbm_v2 --data $DATA --profile jacktol_ho --out $ho \
+      --factorization anyorder --cs-match "$@" --init $cs \
+      --steps $SBM_HO_STEPS --batch 512 --lr 1e-4 --warmup 500 --eval-every 2000 --seed $S $WANDB
+}
+want sbm && sbm_chain $SBM_CS $SBM --conf-avail --p-no-conf $P_NO_CONF
+want sbm_noavail && sbm_chain $SBM0_CS $SBM0
 
-# ------------------------------------------- fair transcript-conditioned CTP (direct baseline)
-# Same messages (jacktol_ho, so the same vocabulary), callsign features and confidence handling
-# as the SBM, and the CTP's own schedule (60k steps).
-TEXT_ARGS="--data $DATA --model ctp --output basis --condition text --profile jacktol_ho
-           --cs-match --conf-avail --p-no-conf $P_NO_CONF --steps 60000 --batch 256 --lr 3e-4
-           --warmup 1000 --seed $SEED"
-if want text; then
-  run $PY -m atc_forecast.training.traj_v2 $TEXT_ARGS --out $TEXT $WANDB
-fi
-# The same, with its text encoder initialized from the new SBM's: the "same text encoder" test.
-if want text_init; then
-  run $PY -m atc_forecast.training.traj_v2 $TEXT_ARGS --init-sbm $SBM --out $TEXT_INIT $WANDB
-fi
+# ---------------------------------------------------------------- CTPs (arXiv settings)
+CTP_ARGS="--data $DATA --model ctp --output basis --basis pca --time-sampling logit_normal
+          --batch 256 --lr 3e-4 --warmup 1000 --ema 0.999 --seed $S"
+want ctp && run $PY -m atc_forecast.training.traj_v2 $CTP_ARGS --steps $CTP_STEPS --condition atoms \
+    --p-null 0.2 --p-maintain 0.2 --out $CTP $WANDB
+want hist && run $PY -m atc_forecast.training.traj_v2 $CTP_ARGS --steps $CTP_STEPS --condition none \
+    --out $HIST $WANDB
+# fair transcript-conditioned CTP: same messages (jacktol_ho, same vocabulary), callsign
+# features and confidence handling as the SBM
+TEXT_ARGS="$CTP_ARGS --steps $TEXT_STEPS --condition text --profile jacktol_ho --cs-match --conf-avail
+           --p-no-conf $P_NO_CONF"
+want text && run $PY -m atc_forecast.training.traj_v2 $TEXT_ARGS --out $TEXT $WANDB
+want text_init && run $PY -m atc_forecast.training.traj_v2 $TEXT_ARGS --init-sbm $SBM \
+    --out $TEXT_INIT $WANDB
 
 # ---------------------------------------------------------------- evaluation (test split)
 # 5,000 test windows, K = 12, S = 6, beam 16, 12 Euler steps: the arXiv protocol.
 EVAL="--data $DATA --profile $EVAL_PROFILE --split test --n 5000 --k 12 --s 6 --beam 16 --nfe 12"
 if want eval; then
-  # main: new SBM, constrained decoding, every predictor
-  run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --sbm $SBM --ctp $CTP --hist-only $HIST \
-      --direct $TEXT --direct-init $TEXT_INIT --constrain \
-      --out $RES/eval_main.json --per-message $RES/eval_main.npz $WANDB
-  # constrained decoding off (fix 2)
-  run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --sbm $SBM --ctp $CTP --only composed mode \
-      --out $RES/eval_unconstrained.json --per-message $RES/eval_unconstrained.npz $WANDB
-  # without word confidence, as recorded speech without recognizer probabilities (fix 1):
-  # new SBM and fair baselines, then the arXiv SBM, which reads missing confidence as one
-  run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --sbm $SBM --ctp $CTP \
-      --direct $TEXT --direct-init $TEXT_INIT --constrain --no-conf \
-      --only composed mode direct direct_init \
-      --out $RES/eval_noconf.json --per-message $RES/eval_noconf.npz $WANDB
-  run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --sbm $SBM_OLD --ctp $CTP --constrain \
-      --no-conf --only composed mode \
-      --out $RES/eval_noconf_oldsbm.json --per-message $RES/eval_noconf_oldsbm.npz $WANDB
+  for E in $EVAL_SEEDS; do
+    # main: new SBM, constrained decoding, every predictor
+    run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
+        --hist-only $HIST --direct $TEXT --direct-init $TEXT_INIT --constrain \
+        --out $RES/eval_main_e$E.json --per-message $RES/eval_main_e$E.npz $WANDB
+    # constrained decoding off (fix 2)
+    run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
+        --only composed mode \
+        --out $RES/eval_unconstrained_e$E.json --per-message $RES/eval_unconstrained_e$E.npz $WANDB
+    # SBM without the availability flag, with confidences (fix 1)
+    run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM0 --ctp $CTP \
+        --constrain --only composed mode \
+        --out $RES/eval_noavail_e$E.json --per-message $RES/eval_noavail_e$E.npz $WANDB
+    # without word confidence, as on recorded speech
+    run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
+        --direct $TEXT --direct-init $TEXT_INIT --constrain --no-conf \
+        --only composed mode direct direct_init \
+        --out $RES/eval_noconf_e$E.json --per-message $RES/eval_noconf_e$E.npz $WANDB
+    run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM0 --ctp $CTP \
+        --constrain --no-conf --only composed mode \
+        --out $RES/eval_noconf_noavail_e$E.json --per-message $RES/eval_noconf_noavail_e$E.npz $WANDB
+  done
 fi
 
 # ---------------------------------------------------------------- response delay (fix 9)
 if want delay; then
-  run $PY scripts/analyze_delay_v3.py --pm $RES/eval_main.npz --windows $DATA/windows.parquet \
+  run $PY scripts/analyze_delay_v3.py --pm $RES/eval_main_e0.npz --windows $DATA/windows.parquet \
       --out $RES/delay.json --csv $RES/delay_bins.csv
-  # sample onsets against the true delay, given the true instruction
   run $PY scripts/analyze_onset_v3.py --data $DATA --ctp $CTP --out $RES/onset.json
 fi
 
