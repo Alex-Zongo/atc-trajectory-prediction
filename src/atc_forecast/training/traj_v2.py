@@ -32,21 +32,22 @@ from ..evaluation.metrics_v2 import coverage, positions_from_velocities, spread_
 from ..models.baselines import MDN, MDNConfig, kmeans_anchors, save_mdn
 from ..models.ctp import CTP, CTPConfig, save_ctp, seeded_noise
 from .common import pick_device
-from .data_v2 import MessageStore, WindowStore, ZPolicy
+from .data_v2 import MessageStore, WindowStore, ZPolicy, drop_confidence
 from .tracking import Tracker, add_args
 
 
 def build_model(a, ws: WindowStore, vocab_size=0):
     if a.model in ("prim", "kindctp"):            # design A, or the kind-conditioned CTP
-        from ..models.prim import PrimCTP, load_prim_targets
-        cfg = CTPConfig(output="basis", condition=a.condition, vocab_size=vocab_size,
+        from ..models.prim import PrimConfig, PrimCTP, load_prim_targets
+        cfg = PrimConfig(output="basis", condition=a.condition, vocab_size=vocab_size,
                         time_sampling=a.time_sampling, d=a.d, dec_layers=a.dec_layers,
                         kinds=a.kinds, target="prim" if a.model == "prim" else "pca",
                         kind_sample=a.kind_sample, kind_cond=not a.kind_readout)
         return PrimCTP(cfg, ws.basis, load_prim_targets(a.data, a.prim_file))
     if a.model == "ctp":
         cfg = CTPConfig(output=a.output, condition=a.condition, vocab_size=vocab_size,
-                        time_sampling=a.time_sampling, d=a.d, dec_layers=a.dec_layers)
+                        time_sampling=a.time_sampling, d=a.d, dec_layers=a.dec_layers,
+                        cs_match=a.cs_match, conf_avail=a.conf_avail)
         return CTP(cfg, ws.basis)
     anchors = None
     if a.model == "anchors":
@@ -84,7 +85,7 @@ class Batcher:
     def train_batch(self, n):
         if self.a.condition == "text":
             rows = self.rng.choice(self.msg_rows, n, p=self.msg_w)
-            return self.ms.batch(rows, self.device)
+            return drop_confidence(self.ms.batch(rows, self.device), self.a.p_no_conf, self.rng)
         idx = self.rng.choice(self.train, n)
         z = self.policy.draw(self.ws, np.sort(idx), self.rng)
         return self.ws.batch(idx, self.device, z)[0]
@@ -164,6 +165,12 @@ def main():
                          "with the same count per axis (the Fourier ablation)")
     ap.add_argument("--condition", default="atoms", choices=("atoms", "none", "text"))
     ap.add_argument("--profile", default="jacktol")
+    ap.add_argument("--cs-match", action="store_true",
+                    help="condition text: callsign-alignment features in the text encoder, as the SBM")
+    ap.add_argument("--conf-avail", action="store_true",
+                    help="condition text: word confidence with an availability flag (models/encoders.py)")
+    ap.add_argument("--p-no-conf", type=float, default=0.0,
+                    help="condition text: share of training messages shown without word confidence")
     ap.add_argument("--init-sbm", default=None, help="SBM checkpoint to initialise the "
                     "text encoder from (direct transcript CTP)")
     ap.add_argument("--time-sampling", default="logit_normal",

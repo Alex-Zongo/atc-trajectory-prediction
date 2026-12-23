@@ -55,6 +55,16 @@ from .metrics_v2 import (
 )
 
 
+LEVELS = (0.5, 0.8, 0.9, 0.95)          # central-interval coverage levels
+
+
+def hide_confidence(kappa):
+    """Word confidences as when the recognizer gives none: -1, unavailable. Models trained with
+    conf_avail see the availability flag off; older models read it as one on every word
+    (models/encoders.py), as the recorded evaluation fed them."""
+    return torch.full_like(kappa, -1.0)
+
+
 def fixed_messages(ms: MessageStore, windows, variants=("own", "maintain", "own_other", "other")):
     """One message row per (window, variant) where it exists: draw 0 of that variant."""
     m = ms.msgs
@@ -100,6 +110,9 @@ def run_batch(models, b, a):
         out["_mode_logp"] = lp[:, 0].cpu().numpy()
         out["_margin"] = (lp[:, 0] - lp[:, 1]).cpu().numpy()
         out["_n_distinct"] = np.array([len({tuple(r) for r in x}) for x in zs.cpu().numpy()])
+        # recall@K: the semantic label is among the K sampled interpretations
+        out["_label_in_k"] = (zs == zt[:, None]).all(-1).any(1).cpu().numpy()
+        out["_label_logp"] = sbm.log_prob(b, zt, enc).cpu().numpy()
     if sbm is not None and ctp is not None:
         if want("composed"):
             out["composed"] = ctp_samples(ctp, b, zs, K, S, a.seed, a.nfe, a.method)
@@ -172,6 +185,11 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default=None)
+    ap.add_argument("--constrain", action="store_true",
+                    help="constrained decoding in the SBM (models/sbm.py)")
+    ap.add_argument("--no-conf", action="store_true",
+                    help="evaluate without word confidence: unavailable for models trained with "
+                         "--conf-avail, one on every word otherwise (as on recorded speech)")
     add_args(ap)
     a = ap.parse_args()
 
@@ -184,6 +202,7 @@ def main():
     models = {}
     if a.sbm:
         models["sbm"] = load_sbm(a.sbm, dev)[0]
+        models["sbm"].constrain = a.constrain
     for key in ("ctp", "hist_only", "direct", "direct_init"):
         if getattr(a, key):
             models[key] = load_ctp(getattr(a, key), dev)[0]
@@ -206,6 +225,8 @@ def main():
         for i in range(0, len(rv), a.batch):
             r = rv[i:i + a.batch]
             b = ms.batch(r, dev)
+            if a.no_conf:
+                b["kappa"] = hide_confidence(b["kappa"])
             y = positions_from_velocities(b["fut_vel"].cpu().numpy())
             raw = ws.raw_future[raw_rows[ms.window_id[r]]]
             pm.setdefault("row", []).append(r)
@@ -222,7 +243,7 @@ def main():
                     pm.setdefault(f"{name}/{k}", []).append(x)
                 if X.shape[1] > 1:
                     sc = summarize(X, y, groups=g)
-                    cal.setdefault(name, []).append((len(r), coverage(X, y, groups=g),
+                    cal.setdefault(name, []).append((len(r), coverage(X, y, LEVELS, groups=g),
                                                      spread_skill(X, y)))
                     for part, sl in (("h", slice(0, 2)), ("v", slice(2, 3))):
                         hist.setdefault((name, v, f"pit_{part}"), []).append(pit(X[..., sl], y[..., sl], g).ravel())
@@ -248,8 +269,11 @@ def main():
         n = np.array([x[0] for x in recs], float)[:, None, None]
         cov = sum(x[1] * n[i, :, :, None] for i, x in enumerate(recs)) / n.sum()
         ss = sum(x[2] * n[i] for i, x in enumerate(recs)) / n.sum()
-        res["calibration"][name] = {"cov50_by_lead": cov[0].mean(-1).tolist(),
-                                    "cov90_by_lead": cov[1].mean(-1).tolist(),
+        res["calibration"][name] = {"cov50_by_lead": cov[LEVELS.index(0.5)].mean(-1).tolist(),
+                                    "cov90_by_lead": cov[LEVELS.index(0.9)].mean(-1).tolist(),
+                                    # coverage at every level, per axis (x, y, z), mean over lead
+                                    "coverage": {str(lv): cov[i].mean(0).tolist()
+                                                 for i, lv in enumerate(LEVELS)},
                                     "spread_skill_by_lead": ss.tolist()}
     # PIT (marginal, per lead and axis) and multivariate rank (whole trajectory) histograms,
     # 10 bins, each 0.1 if calibrated; per variant and pooled over variants
@@ -263,6 +287,9 @@ def main():
     if "_certified" in flags:
         res["beam_certified"] = float(np.concatenate(flags["_certified"]).mean())
         res["mode_exact_match"] = float(np.concatenate(flags["_mode_exact"]).mean())
+        res["recall_at_k"] = float(np.concatenate(flags["_label_in_k"]).mean())
+        res["label_nll"] = float(-np.concatenate(flags["_label_logp"]).mean())
+    res["constrain"], res["no_conf"] = a.constrain, a.no_conf
     if a.per_message:
         recs = {k: np.concatenate(v) for k, v in pm.items()}
         recs.update({k.lstrip("_"): np.concatenate(v) for k, v in flags.items()})

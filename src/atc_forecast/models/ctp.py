@@ -10,6 +10,12 @@ in what the switches say:
               "none"   history only: a separate model, same budget
               "text"   transcript tokens with word confidence (the direct competitor)
 
+Status at the interface: the two statuses without a motion instruction for this aircraft
+(own-aircraft transmission without a motion instruction, and transmission for another aircraft)
+are trained on the same targets, the recorded future after a null representation (ZPolicy,
+training/data_v2.py). The CTP therefore treats them as identical by construction: both give the
+history-only prediction. They stay distinct in the SBM, where telling them apart is the task.
+
 Memory = history tokens (8) + condition tokens. The flow decoder is a small transformer
 over output tokens (16 coefficients or 60 steps) with cross-attention to the memory and
 adaLN modulation by flow time. Memory is computed once per window and interpretation and
@@ -47,12 +53,8 @@ class CTPConfig:
     vocab_size: int = 0
     text_layers: int = 4
     time_sampling: str = "logit_normal"
-    kinds: str = "joint"         # models/prim.py: one head over joint kinds, or "axis": one per axis
-    target: str = "prim"         # models/prim.py: flow on primitives, or "pca" (kind-conditioned CTP)
-    kind_sample: float = 0.0     # models/prim.py: share of training rows whose flow sees a kind drawn
-                                 # from the head instead of the true one (scheduled sampling)
-    kind_cond: bool = True       # models/prim.py: False = the kind head is a readout only (trained
-                                 # alongside, never fed to the flow)
+    cs_match: bool = False       # condition "text": callsign-alignment features, as the SBM has
+    conf_avail: bool = False     # condition "text": word confidence with an availability flag
 
 
 class TargetSpace(nn.Module):
@@ -139,7 +141,8 @@ class CTP(nn.Module):
         if cfg.condition == "atoms":
             self.instr = InstructionTokens(d)
         elif cfg.condition == "text":
-            self.text = TextEncoder(cfg.vocab_size, d, cfg.text_layers, dropout=cfg.dropout)
+            self.text = TextEncoder(cfg.vocab_size, d, cfg.text_layers, dropout=cfg.dropout,
+                                    cs_match=cfg.cs_match, conf_avail=cfg.conf_avail)
         self.inp = nn.Linear(tdim, d)
         self.pos = nn.Parameter(torch.randn(n_tok, d) * 0.02)
         self.temb = nn.Sequential(nn.Linear(64, d), nn.GELU(), nn.Linear(d, d))
@@ -267,8 +270,10 @@ def load_ctp(path, device="cpu"):
         from .prim import load_prim
         return load_prim(ck, device)
     b = ck["basis"]
+    known = CTPConfig.__dataclass_fields__
+    cfg = {k: v for k, v in ck["cfg"].items() if k in known}    # older checkpoints carry prim fields
     basis = {"scale": b["scale"], "mean": b["mean"], "lateral_along": b["comp0"],
              "lateral_right": b["comp1"], "vertical": b["comp2"], "coef_std": b["cstd"]}
-    m = CTP(CTPConfig(**ck["cfg"]), basis).to(device)
+    m = CTP(CTPConfig(**cfg), basis).to(device)
     m.load_state_dict(ck["state"])
     return m.eval(), ck

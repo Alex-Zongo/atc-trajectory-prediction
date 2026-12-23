@@ -119,6 +119,18 @@ class WindowStore:
         return b, idx
 
 
+def drop_confidence(b, p, rng):
+    """Mark the recognizer confidence unavailable (kappa = -1) for a share p of the messages in a
+    batch, every word of a message at once. Recorded speech often comes without word
+    confidences; with conf_avail (models/encoders.py) the model then sees "unavailable", which it
+    has learned, instead of a confidence of one on every word, which it has not."""
+    if p <= 0:
+        return b
+    drop = torch.as_tensor(rng.random(b["kappa"].shape[0]) < p, device=b["kappa"].device)
+    b["kappa"] = torch.where(drop[:, None], torch.full_like(b["kappa"], -1.0), b["kappa"])
+    return b
+
+
 @dataclass
 class ZPolicy:
     """Which clean interpretation a CTP training window is shown. Mirrors the message
@@ -132,6 +144,10 @@ class ZPolicy:
     steady axis (the generator's own + maintain clause).
     Steady windows otherwise: one MAINTAIN on a steady axis alone (the maintain message),
     or a no-motion message when no axis is steady.
+
+    The null representation's status is drawn between own_other and other with the same
+    target, so the CTP treats the two statuses as identical: both mean "no motion instruction
+    for this aircraft" and give the history-only prediction (models/ctp.py).
     """
     p_null: float = 0.2
     p_maintain: float = 0.2

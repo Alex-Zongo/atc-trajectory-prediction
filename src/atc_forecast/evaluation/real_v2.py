@@ -150,6 +150,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--per-message")
     ap.add_argument("--device", default=None)
+    ap.add_argument("--constrain", action="store_true",
+                    help="constrained decoding in the SBM (models/sbm.py)")
     add_args(ap)
     a = ap.parse_args()
 
@@ -158,6 +160,7 @@ def main():
     fc = Forecaster.load(a.sbm, a.ctp, a.hist_only, a.device,
                          aircraft_db=None if a.aircraft_db == "none" else a.aircraft_db,
                          spec=WindowSpec(altitude=a.altitude, gap_s=a.gap))
+    fc.sbm.constrain = a.constrain
     states = load_states(a.adsb, a.source)
     txs = read_transmissions(a.transmissions)
     for tx in txs:

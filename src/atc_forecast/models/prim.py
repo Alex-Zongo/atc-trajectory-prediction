@@ -13,7 +13,7 @@ p(Y | X, Z) = sum_k  P(kind = k | X, Z)  p_flow(theta | kind = k, X, Z),   Y = r
               rate -> ramp to zero; heading and ground speed give the horizontal velocity,
               altitude the vertical one
 
-Variants (CTPConfig fields):
+Variants (PrimConfig fields):
   kinds  "joint"  one head over the K physical kinds (k-means on all three axes)
          "axis"   one head per axis, chained turn -> vertical -> speed, each over 4 kinds:
                   keeps its rate / stops (rolls out, levels off, settles) / new rate positive
@@ -29,7 +29,7 @@ Everything else (encoders, flow decoder, sampler, seeded noise) is the CTP's. Th
 one sample has one extra coordinate per kind head, turned into a uniform by the normal CDF,
 which draws the kind: a sample's kind is as reproducible as its flow noise.
 """
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import torch
@@ -37,6 +37,16 @@ import torch.nn.functional as F
 from torch import nn
 
 from .ctp import CTP, CTPConfig, H_STEPS
+
+
+@dataclass
+class PrimConfig(CTPConfig):
+    """CTPConfig plus the fields of the primitive (design A) and kind-conditioned models."""
+    kinds: str = "joint"         # one head over joint kinds, or "axis": one per axis
+    target: str = "prim"         # flow on primitives, or "pca" (kind-conditioned CTP)
+    kind_sample: float = 0.0     # share of training rows whose flow sees a kind drawn from the head
+    kind_cond: bool = True       # False = the kind head is a readout only, never fed to the flow
+
 
 N_PRIM = 15
 KT, FT = 1.94384, 3.28084
@@ -110,7 +120,7 @@ class PCASpace(nn.Module):
 
 
 class PrimCTP(CTP):
-    def __init__(self, cfg: CTPConfig, basis: dict, prim: dict):
+    def __init__(self, cfg: PrimConfig, basis: dict, prim: dict):
         super().__init__(cfg, basis)
         self.basis_np = {k: np.asarray(v) for k, v in basis.items()}   # kept for saving only
         d = cfg.d
@@ -242,7 +252,9 @@ def save_prim(model: PrimCTP, path, extra=None):
 
 
 def load_prim(ck, device="cpu"):
-    m = PrimCTP(CTPConfig(**ck["cfg"]), ck["basis_np"], ck["prim"]).to(device)
+    known = PrimConfig.__dataclass_fields__
+    m = PrimCTP(PrimConfig(**{k: v for k, v in ck["cfg"].items() if k in known}), ck["basis_np"],
+                ck["prim"]).to(device)
     st = dict(ck["state"])
     if "kind_emb.weight" in st:                     # first design-A checkpoint: single head
         st["kind_emb.0.weight"] = st.pop("kind_emb.weight")

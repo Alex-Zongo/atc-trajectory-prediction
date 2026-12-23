@@ -146,15 +146,25 @@ def callsign_match(cs_tokens, tokens, window=8):
 class TextEncoder(nn.Module):
     """[CS] own callsign [SEP] transcript -> token states [B, L, d] and a padding mask.
 
-    Each word's confidence enters as features (kappa, 1 - kappa, exact flag) added to the
-    embedding; the own callsign comes from ADS-B and is marked exact. With cs_match, two
-    more features per transcript token say how well the heard words align with that
-    callsign (callsign_match), so comparing them is an input, not something to discover.
+    Each word's confidence enters as features added to the embedding; the own callsign comes
+    from ADS-B and is marked exact. With cs_match, two more features per transcript token say
+    how well the heard words align with that callsign (callsign_match), so comparing them is an
+    input, not something to discover.
+
+    Confidence features:
+      conf_avail=False  (kappa, 1 - kappa, exact), as the arXiv models were trained.
+      conf_avail=True   (kappa * a, a, exact) with a = 1 when the recognizer gave a confidence
+                        and 0 when it did not. Unavailable is written kappa < 0 (any negative
+                        value). The availability flag goes through the same linear layer, so it
+                        adds a learned vector to every word without a confidence: a learned
+                        "no confidence" embedding, distinct from "confidence 1".
     """
 
-    def __init__(self, vocab_size, d=128, n_layers=4, max_len=64, dropout=0.1, cs_match=False):
+    def __init__(self, vocab_size, d=128, n_layers=4, max_len=64, dropout=0.1, cs_match=False,
+                 conf_avail=False):
         super().__init__()
         self.cs_match = cs_match
+        self.conf_avail = conf_avail
         self.tok = nn.Embedding(vocab_size + 2, d, padding_idx=0)   # + [CS], [SEP]
         self.cls_id, self.sep_id = vocab_size, vocab_size + 1
         self.pos = nn.Parameter(torch.randn(max_len, d) * 0.02)
@@ -174,7 +184,12 @@ class TextEncoder(nn.Module):
         k = torch.cat([torch.ones(B, Lc + 2, device=dev), kappa], 1)
         exact = (role == 0).float()
         pad = ids == 0
-        feats = [k, 1 - k, exact]
+        if self.conf_avail:
+            avail = (k >= 0).float()
+            feats = [k.clamp(min=0) * avail, avail, exact]
+        else:                                   # unavailable reads as one, as on recorded speech
+            k = torch.where(k < 0, torch.ones_like(k), k)
+            feats = [k, 1 - k, exact]
         if self.cs_match:
             inside, score = callsign_match(cs_tokens, tokens)
             z = torch.zeros(B, Lc + 2, device=dev)

@@ -34,7 +34,7 @@ import torch.nn.functional as F
 
 from ..models.sbm import SBM, SLOT_NAMES, SBMConfig, save_sbm
 from .common import pick_device
-from .data_v2 import MessageStore
+from .data_v2 import MessageStore, drop_confidence
 from .tracking import Tracker, add_args
 
 
@@ -158,6 +158,10 @@ def main():
     ap.add_argument("--cs-match", action="store_true",
                     help="callsign-alignment features in the text encoder")
     ap.add_argument("--init", help="fine-tune from this SBM checkpoint")
+    ap.add_argument("--conf-avail", action="store_true",
+                    help="word confidence with an availability flag (models/encoders.py)")
+    ap.add_argument("--p-no-conf", type=float, default=0.0,
+                    help="share of training messages shown without word confidence (needs --conf-avail)")
     ap.add_argument("--d", type=int, default=128)
     ap.add_argument("--steps", type=int, default=40000)
     ap.add_argument("--batch", type=int, default=512)
@@ -183,7 +187,8 @@ def main():
     val = np.sort(np.random.default_rng(123).choice(va, min(a.eval_n, len(va)), replace=False,
                                                      p=ms.weights(va)))
     model = SBM(SBMConfig(vocab_size=len(ms.vocab), d=a.d, factorization=a.factorization,
-                          use_history=not a.no_history, cs_match=a.cs_match))
+                          use_history=not a.no_history, cs_match=a.cs_match,
+                          conf_avail=a.conf_avail))
     if a.init:
         init_from(model, a.init, ms.vocab)
     model = model.to(device)
@@ -213,7 +218,7 @@ def main():
                       tags=["sbm", a.factorization, a.profile])
     for step in range(start, a.steps + 1):
         model.train()
-        b = ms.batch(rng.choice(tr, a.batch, p=w), device)
+        b = drop_confidence(ms.batch(rng.choice(tr, a.batch, p=w), device), a.p_no_conf, rng)
         loss, per = model.loss(b)
         opt.zero_grad(set_to_none=True)
         loss.backward()

@@ -17,6 +17,14 @@ embedding; the loss is the cross-entropy of the hidden slots scaled by 4 / (4 - 
 expectation is the negative log-likelihood averaged over orders (Hoogeboom et al., 2022).
 Likelihood, sampling and search use the canonical order status -> lateral -> vertical ->
 speed; order_spread() measures how far other orders disagree.
+
+Constrained decoding (model.constrain = True, a runtime switch, not a trained parameter): every
+slot's distribution is renormalized over the atoms compatible with the slots already decided.
+  - a status other than own-aircraft motion instruction leaves every motion slot NONE;
+  - an own-aircraft motion instruction needs at least one motion slot that is not NONE (the
+    speed slot may not be NONE when lateral and vertical both are).
+These are exactly the combinations the generator and the CTP's training (ZPolicy) never
+produce. Likelihood, sampling and beam search all use the same renormalized factors.
 """
 
 from dataclasses import asdict, dataclass
@@ -46,6 +54,7 @@ class SBMConfig:
     n_mix: int = 4
     use_history: bool = True
     cs_match: bool = False               # callsign-alignment features in the text encoder
+    conf_avail: bool = False             # word confidence with an availability flag (encoders.py)
 
 
 class SlotBlock(nn.Module):
@@ -78,7 +87,7 @@ class SBM(nn.Module):
         self.cfg = cfg
         d = cfg.d
         self.text = TextEncoder(cfg.vocab_size, d, cfg.text_layers, dropout=cfg.dropout,
-                                cs_match=cfg.cs_match)
+                                cs_match=cfg.cs_match, conf_avail=cfg.conf_avail)
         self.hist = HistoryEncoder(d, cfg.hist_layers, cfg.dropout) if cfg.use_history else None
         self.queries = nn.Parameter(torch.randn(4, d) * 0.02)
         self.reveal = nn.ModuleList([nn.Embedding(n + 1, d) for n in SIZES])  # last = [mask]
@@ -90,6 +99,7 @@ class SBM(nn.Module):
         if cfg.factorization == "mixture":
             self.mix = nn.Linear(4 * d, cfg.n_mix)
         self.register_buffer("temperature", torch.ones(4))
+        self.constrain = False                     # constrained decoding (module docstring)
 
     # ------------------------------------------------------------------ encoding
     def encode(self, b):
@@ -124,6 +134,26 @@ class SBM(nn.Module):
             out.append(lg.view(-1, K, n) if K > 1 else lg)
         return out
 
+    def allowed(self, s, z):
+        """[B, n_s] bool: atoms of slot s compatible with the decided slots z[:, :s]."""
+        n = SIZES[s]
+        ok = torch.ones(z.shape[0], n, dtype=torch.bool, device=z.device)
+        if not self.constrain or s == 0:
+            return ok
+        own = z[:, 0] == A.STATUS.index("own_motion")
+        ok[~own] = False
+        ok[~own, A.NONE] = True
+        if s == 3:
+            need = own & (z[:, 1] == A.NONE) & (z[:, 2] == A.NONE)
+            ok[need, A.NONE] = False
+        return ok
+
+    def masked_logp(self, lg, s, z):
+        """log-probabilities of slot s, renormalized over allowed atoms when constraining."""
+        if self.constrain and s > 0:
+            lg = lg.masked_fill(~self.allowed(s, z), -float("inf"))
+        return F.log_softmax(lg, -1)
+
     # ------------------------------------------------------------------ likelihood
     def log_prob(self, b, z, enc=None, order=(0, 1, 2, 3)):
         """log q(z) [B] for complete interpretations z [B, 4]."""
@@ -133,8 +163,10 @@ class SBM(nn.Module):
         if f == "independent":
             lg = self.logits(self.slots(enc, torch.zeros(B, 4, dtype=torch.bool,
                                                          device=z.device), z))
-            return sum(F.log_softmax(lg[s], -1).gather(1, z[:, s:s + 1])[:, 0] for s in range(4))
+            return sum(self.masked_logp(lg[s], s, z).gather(1, z[:, s:s + 1])[:, 0] for s in range(4))
         if f == "mixture":
+            if self.constrain:
+                raise NotImplementedError("constrained decoding needs anyorder or independent heads")
             q = self.slots(enc, torch.zeros(B, 4, dtype=torch.bool, device=z.device), z)
             lg = self.logits(q)
             lp = F.log_softmax(self.mix(q.flatten(1)), -1)                  # [B, K]
@@ -144,9 +176,11 @@ class SBM(nn.Module):
             return torch.logsumexp(lp, -1)
         revealed = torch.zeros(B, 4, dtype=torch.bool, device=z.device)
         total = torch.zeros(B, device=z.device)
+        if self.constrain and tuple(order) != (0, 1, 2, 3):
+            raise ValueError("constrained decoding is defined for the canonical slot order")
         for s in order:
             lg = self.logits(self.slots(enc, revealed, z))[s]
-            total = total + F.log_softmax(lg, -1).gather(1, z[:, s:s + 1])[:, 0]
+            total = total + self.masked_logp(lg, s, z).gather(1, z[:, s:s + 1])[:, 0]
             revealed = revealed.clone()
             revealed[:, s] = True
         return total
@@ -197,6 +231,8 @@ class SBM(nn.Module):
         f = self.cfg.factorization
         if p_status is not None and f == "mixture":
             raise NotImplementedError("p_status needs a factorization with a status-first order")
+        if f == "mixture" and self.constrain:
+            raise NotImplementedError("constrained decoding needs anyorder or independent heads")
         if f == "mixture":
             q = self.slots(enc_r, revealed, z)
             comp = torch.multinomial(F.softmax(self.mix(q.flatten(1)), -1), 1)[:, 0]
@@ -212,6 +248,8 @@ class SBM(nn.Module):
                 lg_all = self.logits(self.slots(enc_r, revealed, z))
             p = (F.softmax(lg_all[s], -1) if s or p_status is None
                  else p_status.to(text.device).repeat_interleave(n, 0))
+            if self.constrain and s > 0:
+                p = p * self.allowed(s, z)
             z[:, s] = _inverse_cdf(p, u[:, s])
             revealed = revealed.clone()
             revealed[:, s] = True
@@ -254,7 +292,7 @@ class SBM(nn.Module):
                                         z.reshape(B * W, 4)))[s]
             if lg.dim() == 3:                          # mixture: marginalize components
                 raise NotImplementedError("beam search uses anyorder or independent heads")
-            cand = lp[..., None] + F.log_softmax(lg, -1).view(B, W, -1)     # [B, W, n_s]
+            cand = lp[..., None] + self.masked_logp(lg, s, z.reshape(B * W, 4)).view(B, W, -1)  # [B, W, n_s]
             flat = cand.reshape(B, -1)
             k = min(width, flat.shape[1])
             top, idx = flat.topk(k, -1)

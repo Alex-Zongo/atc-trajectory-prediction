@@ -151,9 +151,12 @@ class Forecaster:
             b["fut_vel"] = t(win.fut_vel[rows])
         return b
 
-    def encode(self, message, default_conf: float = 1.0):
+    def encode(self, message, default_conf: float | None = None):
         """(ids, kappa, n_unknown) for recognizer words (dicts or (word, prob) pairs) or
-        plain text (every word at default_conf)."""
+        plain text (every word at default_conf). A word without a probability is marked
+        unavailable (-1) for an SBM trained with conf_avail and read as one otherwise."""
+        if default_conf is None:
+            default_conf = -1.0 if getattr(self.sbm.cfg, "conf_avail", False) else 1.0
         return encode(self.vocab, *words_to_tokens(message, default_conf))
 
     # ------------------------------------------------------------------ models
