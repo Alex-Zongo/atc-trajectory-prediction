@@ -24,9 +24,14 @@
 #   eval         every comparison, per sampling seed       all of the above
 #   delay        delay analyses                            eval
 # The first five are independent: on several GPUs run them at once, e.g.
+#   mkdir -p logs; i=0
 #   for s in sbm sbm_noavail ctp hist text ablation; do
-#     CUDA_VISIBLE_DEVICES=$((i++)) bash scripts/server/round1.sh $s > logs/$s.log 2>&1 &
+#     CUDA_VISIBLE_DEVICES=$((i++ % NGPU)) bash scripts/server/round1.sh $s > logs/$s.log 2>&1 &
 #   done; wait
+#   bash scripts/server/round1.sh text_init; bash scripts/server/round1.sh eval; bash scripts/server/round1.sh delay
+# Smoke test (a few minutes, separate folders):
+#   RUNS=runs/smoke RES=results/smoke SBM_CS_STEPS=200 SBM_HO_STEPS=100 CTP_STEPS=200 \
+#   TEXT_STEPS=200 EVAL_N=200 EVAL_SEEDS=0 bash scripts/server/round1.sh
 #
 # Training is single-seed: seeds matter for a new training algorithm, not for this paper.
 # Evaluation repeats over sampling seeds (EVAL_SEEDS) and is paired with a bootstrap over
@@ -103,7 +108,8 @@ fi
 
 # ---------------------------------------------------------------- evaluation (test split)
 # 5,000 test windows, K = 12, S = 6, beam 16, 12 Euler steps: the arXiv protocol.
-EVAL="--data $DATA --profile $EVAL_PROFILE --split test --n 5000 --k 12 --s 6 --beam 16 --nfe 12"
+EVAL_N=${EVAL_N:-5000}               # test windows per evaluation (smaller for a smoke test)
+EVAL="--data $DATA --profile $EVAL_PROFILE --split test --n $EVAL_N --k 12 --s 6 --beam 16 --nfe 12"
 if want eval; then
   for E in $EVAL_SEEDS; do
     # main: new SBM, constrained decoding, every predictor
