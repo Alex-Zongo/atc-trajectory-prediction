@@ -138,27 +138,42 @@ def _merge_short(state, t, min_s):
     return state
 
 
-def _channel_runs(lateral, vertical, speed, t, track_sm, alt_sm, params):
+GENTLE_TURN_TH = 0.3        # per-channel mode: deg/s, the rate of a gentle turn
+GENTLE_VS_TH = 1.0          # per-channel mode: m/s, the rate of a slow climb or descent
+
+
+def _channel_runs(lateral, vertical, speed, t, track_sm, alt_sm, turn_rate, vspeed, params):
     """Per-channel mode: merge short runs and relabel each channel on its own.
 
-    Lateral: a straight run whose net heading change reaches cum_turn_th is a gentle turn.
+    Lateral: inside a straight run, a stretch turning faster than GENTLE_TURN_TH (merged at
+    min_seg_s) whose net heading change reaches cum_turn_th is a gentle turn. Only that
+    stretch is relabelled, so a long straight run with slow drift does not become one turn.
     Vertical: a climb or descent changing altitude by less than min_alt_change_ft is altitude
-    hold, and a level run drifting by cum_alt_ft or more is a slow climb or descent."""
+    hold, and inside a level run a stretch faster than GENTLE_VS_TH changing altitude by
+    cum_alt_ft or more is a slow climb or descent."""
+    def gentle(st, idle, rate, th, value, need, pos, neg, scale=1.0):
+        for s, e in _runs(st):
+            if st[s] != idle:
+                continue
+            sub = np.where(rate[s:e] > th, pos, np.where(rate[s:e] < -th, neg, idle)).astype(object)
+            sub = _merge_short(sub, t[s:e], params.min_seg_s)
+            for a, b in _runs(sub):
+                if sub[a] != idle and abs(value[s + b - 1] - value[s + a]) * scale >= need:
+                    st[s + a:s + b] = sub[a]
+        return st
+
     out = {}
     for name, lab in (("lateral", lateral), ("vertical", vertical), ("speed", speed)):
         st = _merge_short(np.asarray(lab).astype(object), t, params.min_seg_s)
-        for s, e in _runs(st):
-            j = e - 1
-            if name == "lateral":
-                d = float(track_sm[j] - track_sm[s])
-                if st[s] == "S" and abs(d) >= params.cum_turn_th:
-                    st[s:e] = "R" if d > 0 else "L"
-            elif name == "vertical":
-                d = float(alt_sm[j] - alt_sm[s]) * M_TO_FT
+        if name == "lateral":
+            st = gentle(st, "S", turn_rate, GENTLE_TURN_TH, track_sm, params.cum_turn_th, "R", "L")
+        elif name == "vertical":
+            for s, e in _runs(st):
+                d = float(alt_sm[e - 1] - alt_sm[s]) * M_TO_FT
                 if st[s] != "level" and abs(d) < params.min_alt_change_ft:
                     st[s:e] = "level"
-                elif st[s] == "level" and abs(d) >= params.cum_alt_ft:
-                    st[s:e] = "climb" if d > 0 else "descend"
+            st = gentle(st, "level", vspeed, GENTLE_VS_TH, alt_sm, params.cum_alt_ft,
+                        "climb", "descend", M_TO_FT)
         out[name] = st.astype(str)
     return out
 
@@ -187,7 +202,7 @@ def track_signals(sub: pd.DataFrame, params: SegParams = SegParams()) -> dict:
                      np.where(accel < -params.accel_th, "decel", "const"))
     raw_state = np.array([f"{a}|{b}|{c}" for a, b, c in zip(lateral, vertical, speed)])
     if params.per_channel:
-        ch = _channel_runs(lateral, vertical, speed, t, track_sm, alt_sm, params)
+        ch = _channel_runs(lateral, vertical, speed, t, track_sm, alt_sm, turn_rate, vspeed, params)
         state = np.array([f"{a}|{b}|{c}" for a, b, c in
                           zip(ch["lateral"], ch["vertical"], ch["speed"])])
     else:
