@@ -257,6 +257,8 @@ class BuildConfig:
     delay_hi: float = 12.0
     steady_every_s: float = 60.0    # one steady window per this much steady flight
     steady_max: int = 3
+    background_every_s: float = 60.0  # one background window per this much leg time
+    background_max: int = 20          # per leg
     val_frac: float = 0.1
     test_frac: float = 0.1
     seed: int = 0
@@ -271,8 +273,14 @@ def leg_split(leg_ids, val_frac=0.1, test_frac=0.1) -> np.ndarray:
 
 
 def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
-    """Prediction times: delayed maneuver onsets, delayed onsets of uninstructed motion, and
-    points inside steady segments."""
+    """Prediction times: delayed maneuver onsets, delayed onsets of uninstructed motion,
+    points inside steady segments, and background times.
+
+    Background windows put t0 uniformly in time along the leg, with no regard to onsets or
+    segments. A transmission that is not an instruction to this aircraft (another aircraft's
+    instruction, a handoff, "radar contact") arrives at such a time, and so does an ADS-B-only
+    prediction. Maneuver and uninstructed windows sit 2-12 s before a motion starts, so a
+    model trained on them alone learns that a motion is usually about to begin."""
     seg = seg.sort_values(["leg_id", "seg_idx"]).reset_index(drop=True)
     man = seg[seg["is_maneuver"] & seg["has_onset"] & (seg["n_instructed"] > 0)]
     # uninstructed: a motion starts but no instruction is plausible (approach descent,
@@ -294,12 +302,31 @@ def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
                               "draw": rep.groupby(level=0).cumcount().to_numpy(),
                               "delta": np.nan,
                               "t0": rep["t_start"].to_numpy() + u * rep["duration_s"].to_numpy()}))
+    # background: t0 uniform over the leg's time span, one per background_every_s
+    t_end = seg["t_start"] + seg["duration_s"]
+    span = seg.assign(t_end=t_end).groupby("leg_id", sort=False).agg(
+        lo=("t_start", "min"), hi=("t_end", "max"))
+    nb = np.clip(((span["hi"] - span["lo"]) // cfg.background_every_s).astype(int),
+                 0, cfg.background_max)
+    bl = span.loc[span.index.repeat(nb)]
+    if len(bl):
+        tb = bl["lo"].to_numpy() + rng.uniform(0, 1, len(bl)) * (bl["hi"] - bl["lo"]).to_numpy()
+        first = seg.reset_index().groupby("leg_id", sort=False)["index"].first()
+        starts = seg["t_start"].to_numpy()
+        n_leg = seg.groupby("leg_id", sort=False).size()
+        srow = []
+        for lg, t in zip(bl.index, tb):                # the segment that contains t0
+            i0, n = int(first[lg]), int(n_leg[lg])
+            srow.append(i0 + max(int(np.searchsorted(starts[i0:i0 + n], t, side="right")) - 1, 0))
+        rows.append(pd.DataFrame({"seg_row": srow, "kind": "background",
+                                  "draw": bl.groupby(level=0).cumcount().to_numpy(),
+                                  "delta": np.nan, "t0": tb}))
     req = pd.concat(rows, ignore_index=True)
     # The first maneuver onset after the window's own message (maneuver windows) or after
     # t0 (steady windows): where an unannounced maneuver may start inside the future.
     onsets = man.groupby("leg_id")["t_start"].apply(np.sort).to_dict()
     legs = seg["leg_id"].to_numpy()[req["seg_row"]]
-    after = np.where(req["kind"] != "steady",
+    after = np.where(~req["kind"].isin(["steady", "background"]),
                      seg["t_start"].to_numpy()[req["seg_row"]], req["t0"])
     nxt = np.array([o[np.searchsorted(o, a, side="right")] if (o := onsets.get(lg)) is not None
                     and np.searchsorted(o, a, side="right") < len(o) else np.inf
@@ -334,7 +361,7 @@ def build_day(path, cfg: BuildConfig, rng):
     seg = seg.sort_values(["leg_id", "seg_idx"]).reset_index(drop=True)
     seg = instructed_channels(seg)
     req = _requests(seg, cfg, rng)
-    req["onset_seg"] = np.where(req["kind"] != "steady",
+    req["onset_seg"] = np.where(~req["kind"].isin(["steady", "background"]),
                                 seg["t_start"].to_numpy()[req["seg_row"]], np.nan)
     req["onset"] = req["onset_seg"]
     req["icao24"] = seg["icao24"].to_numpy()[req["seg_row"]]
@@ -345,7 +372,7 @@ def build_day(path, cfg: BuildConfig, rng):
     for ic, r in req.groupby("icao24", sort=False):
         tr = prepare_track(groups[ic], cfg.spec.altitude) if ic in groups else None
         if tr is not None:                        # refined onsets, then t0 = onset - delta
-            mr = r[r["kind"] != "steady"]
+            mr = r[~r["kind"].isin(["steady", "background"])]
             for (sr_i, kd), g in mr.groupby(["seg_row", "kind"]):
                 srow = seg.loc[sr_i]
                 pre = "instr" if kd == "maneuver" else "uninstr"

@@ -177,6 +177,26 @@ def test_zpolicy_mirrors_messages():
     assert (m[man & ~null, 0] == 10).all()                 # maneuvers keep their atoms
 
 
+def test_zpolicy_background_carries_null():
+    """With background windows, every 'no motion instruction' draw is a background window and
+    every background window gets one: such messages arrive at arbitrary times."""
+    from types import SimpleNamespace
+    from atc_forecast.training.data_v2 import ZPolicy
+    rng = np.random.default_rng(1)
+    n = 20000
+    kind = rng.choice(["maneuver", "steady", "background"], n, p=[0.5, 0.2, 0.3])
+    man, bg = kind == "maneuver", kind == "background"
+    z_true = np.zeros((n, 4), np.int64)
+    z_true[man, 1] = 10
+    steady = np.stack([~man & ~bg, ~bg, ~bg], 1)
+    store = SimpleNamespace(z_true=z_true, is_man=man, is_bg=bg, steady=steady)
+    z = ZPolicy(p_null=0.2).draw(store, np.arange(n), rng)
+    null = z[:, 0] != 0
+    assert (null == bg).all()
+    assert (z[null, 1:] == A.NONE).all()
+    assert (z[man, 1] == 10).all()
+
+
 def test_primitive_fit_and_decode_roundtrip():
     """A synthetic turn (delay, ramp, new rate, capture) is fitted back to its parameters, and
     the design-A decoder turns the parameters into the same velocities as the numpy rule."""

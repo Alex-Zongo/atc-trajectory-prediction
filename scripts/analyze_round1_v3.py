@@ -169,6 +169,7 @@ QUESTIONS = [
     ("Keeping alternatives: sampling vs most probable", "main", "mode", "main", "composed"),
     ("Gap to the semantic label", "main", "oracle", "main", "composed"),
     ("Constrained decoding off", "main", "composed", "unconstrained", "composed"),
+    ("ADS-B only on every window vs background windows only", "main", "hist_only", "histall", "hist_only"),
     ("SBM without availability flag", "main", "composed", "noavail", "composed"),
     ("Without word confidence (as on recorded speech)", "main", "composed", "noconf", "composed"),
     ("... without flag and without confidence", "noconf", "composed", "noconf_noavail", "composed"),

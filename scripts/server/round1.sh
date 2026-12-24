@@ -23,6 +23,7 @@
 #   ablation     sine-basis flow and mixture-density model   -
 #   eval         every comparison, per sampling seed       all of the above
 #   delay        delay analyses                            eval
+#   hist_all     ADS-B only on every window, a check on hist (not part of 'all')  -
 #   sampler      sampler at matched cost: Heun 6 (11 network calls), Euler 32,
 #                Heun 12 (23 calls), against Euler 12 from eval   ctp, sbm, eval
 #                not part of 'all'; run it on its own:  bash scripts/server/round1.sh sampler
@@ -61,8 +62,11 @@ STAGE=${1:-all}
 
 mkdir -p "$RUNS" "$RES"
 S=$SEED
-SBM_CS=$RUNS/sbm_cs_avail_s$S.pt;       SBM=$RUNS/sbm_ho_avail_s$S.pt
-SBM0_CS=$RUNS/sbm_cs_noavail_s$S.pt;    SBM0=$RUNS/sbm_ho_noavail_s$S.pt
+# SBM_RUNS: where the SBMs live. Round 2 retrains the trajectory models only and reads the
+# round-1 SBMs: SBM_RUNS=runs/v3 RUNS=runs/v3b RES=results/v3b (see README, "Round 2").
+SBM_RUNS=${SBM_RUNS:-$RUNS}
+SBM_CS=$SBM_RUNS/sbm_cs_avail_s$S.pt;   SBM=$SBM_RUNS/sbm_ho_avail_s$S.pt
+SBM0_CS=$SBM_RUNS/sbm_cs_noavail_s$S.pt; SBM0=$SBM_RUNS/sbm_ho_noavail_s$S.pt
 CTP=$RUNS/ctp_atoms_s$S.pt;             HIST=$RUNS/ctp_none_s$S.pt
 TEXT=$RUNS/ctp_text_fair_s$S.pt;        TEXT_INIT=$RUNS/ctp_text_fair_init_s$S.pt
 
@@ -88,8 +92,17 @@ CTP_ARGS="--data $DATA --model ctp --output basis --basis pca --time-sampling lo
           --batch 256 --lr 3e-4 --warmup 1000 --ema 0.999 --seed $S"
 want ctp && run $PY -m atc_forecast.training.traj_v2 $CTP_ARGS --steps $CTP_STEPS --condition atoms \
     --p-null 0.2 --p-maintain 0.2 --out $CTP $WANDB
+# ADS-B only. With background windows in the data it trains on them alone (HIST_KINDS): an
+# ADS-B-only prediction is made at an arbitrary time, not just before a motion starts.
+# hist_all: the same model on every window, as a check.
+HIST_KINDS=${HIST_KINDS:-background}
+HK=""; if [[ -n $HIST_KINDS ]] && $PY -c "import pandas as pd,sys; sys.exit(0 if '$HIST_KINDS' in set(pd.read_parquet('$DATA/windows.parquet',columns=['kind']).kind) else 1)" 2>/dev/null; then
+  HK="--train-kinds $HIST_KINDS"
+fi
 want hist && run $PY -m atc_forecast.training.traj_v2 $CTP_ARGS --steps $CTP_STEPS --condition none \
-    --out $HIST $WANDB
+    $HK --out $HIST $WANDB
+[[ $STAGE == hist_all ]] && run $PY -m atc_forecast.training.traj_v2 $CTP_ARGS --steps $CTP_STEPS \
+    --condition none --out $RUNS/ctp_none_all_s$S.pt $WANDB
 # fair transcript-conditioned CTP: same messages (jacktol_ho, same vocabulary), callsign
 # features and confidence handling as the SBM
 TEXT_ARGS="$CTP_ARGS --steps $TEXT_STEPS --condition text --profile jacktol_ho --cs-match --conf-avail
@@ -119,6 +132,12 @@ if want eval; then
     run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
         --hist-only $HIST --direct $TEXT --direct-init $TEXT_INIT --constrain \
         --out $RES/eval_main_e$E.json --per-message $RES/eval_main_e$E.npz $WANDB
+    # ADS-B only trained on every window, if trained (stage hist_all)
+    if [[ -f $RUNS/ctp_none_all_s$S.pt ]]; then
+      run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
+          --hist-only $RUNS/ctp_none_all_s$S.pt --only hist_only \
+          --out $RES/eval_histall_e$E.json --per-message $RES/eval_histall_e$E.npz $WANDB
+    fi
     # constrained decoding off (fix 2)
     run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
         --only composed mode \

@@ -292,6 +292,8 @@ def _steady_axes(row):
     """Axes on which a MAINTAIN is truthful for this window: not moving on that axis at the
     onset (maneuver and uninstructed windows), for altitude actually level now, and for
     speed not in a climb or descent, where ground speed changes without an instruction."""
+    if row["kind"] == "background":       # t0 at a random time: the future is not known steady
+        return []
     moving = row["kind"] != "steady"
     climbing = abs(row["vr_fpm"]) >= 300 or (moving and row["vertical"] in ("climb", "descend"))
     ax = []
@@ -423,6 +425,12 @@ def generate(meta: pd.DataFrame, pool: pd.DataFrame, cfg: MessageConfig,
                 cs_s, cs_h, cl_s, cl_h = _real(own_cs, cs_h, clause, clause, r.get("wake"),
                                                cfg.real_phrasing, rng)
                 emit(r, "maintain", d, f"{cs_s} {cl_s}", f"{cs_h} {cl_h}".strip(), 0, zz)
+        if r["kind"] != "background":
+            # messages that are not this aircraft's motion instruction arrive at arbitrary
+            # times: only background windows carry them (windows_v2._requests)
+            if cfg.swap:                   # callsign negatives (SBM training profiles)
+                emit_swap(r, own_cs, pool, steady)
+            continue
         for d in range(cfg.draws_aux):
             pick()
             body = str(rng.choice(NON_MOTION + NON_MOTION_REAL if cfg.real_phrasing > 0
@@ -453,8 +461,6 @@ def generate(meta: pd.DataFrame, pool: pd.DataFrame, cfg: MessageConfig,
             said = f"{cs_s} {b_s}"
             heard = f"{cs_h} {b_h}".strip()
             emit(r, "other", d, said, heard, 2, [A.NONE] * 3)
-        if cfg.swap:
-            emit_swap(r, own_cs, pool, steady)
     return pd.DataFrame(out)
 
 

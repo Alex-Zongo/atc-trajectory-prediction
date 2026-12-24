@@ -79,6 +79,45 @@ Training writes `runs/v3/*.pt` with a `.log.jsonl` next to each.
 
 Set `WANDB="--wandb --wandb-group round1"` to log to Weights & Biases.
 
+## Round 2: background windows, trajectory models retrained
+
+On the recorded July data, the round-1 trajectory models were worse than the arXiv ones, the ADS-B-only model included.
+The cause was the window placement: almost every training window sat 2-12 s before a motion started, so the models learned that a motion is usually about to begin.
+Dataset v3 now adds background windows, with t0 uniform in time along each flight (`data/windows_v2.py`).
+Messages that are not this aircraft's motion instruction (another aircraft's instruction, a handoff, "radar contact") sit on background windows only, and so does the trajectory model's "no motion instruction" condition.
+The ADS-B-only model trains on background windows alone.
+The round-1 dataset is kept as `data/v3_r1`, because the round-1 SBMs were trained on it.
+The new messages reuse its vocabularies, so those SBMs read them unchanged and are not retrained.
+
+Send the rebuilt data. On the server, keep the round-1 data first:
+
+```bash
+cd ~/atc-trajectory-prediction && git pull && mv data/v3 data/v3_r1
+```
+
+Then from the laptop:
+
+```bash
+rsync -avhzP data/v3/ user@server:atc-trajectory-prediction/data/v3/
+```
+
+Train in three lanes on one GPU, then evaluate (round-1 SBMs from `runs/v3`, new models in `runs/v3b`):
+
+```bash
+export SBM_RUNS=runs/v3 RUNS=runs/v3b RES=results/v3b
+R="bash scripts/server/round1.sh"; mkdir -p logs/r2
+( $R text )                                           > logs/r2/laneA.log 2>&1 &
+( $R text_init )                                      > logs/r2/laneB.log 2>&1 &
+( $R ctp && $R hist && $R hist_all && $R ablation )   > logs/r2/laneC.log 2>&1 &
+wait
+for E in 0 1 2; do EVAL_SEEDS=$E $R eval > logs/r2/eval_e$E.log 2>&1 & done; wait
+$R delay > logs/r2/delay.log 2>&1
+for E in 0 1 2; do EVAL_SEEDS=$E $R sampler > logs/r2/sampler_e$E.log 2>&1 & done; wait
+```
+
+Expected time on the RTX 5000: about 6 h of training (the two transcript-conditioned lanes are the longest), 1-2 h of evaluation and 1-2 h for the sampler comparison.
+Copy `runs/v3b/` and `results/v3b/` back afterwards.
+
 ## Training and evaluation seeds
 
 Each model is trained once. The arXiv instruction-conditioned and ADS-B-only CTPs had stopped improving by 40k of 60k steps, so they keep 60k. The SBM and the transcript-conditioned CTP were still improving slowly when they stopped, so they now get 60k + 20k and 100k steps. Override with `SBM_CS_STEPS`, `SBM_HO_STEPS`, `CTP_STEPS` and `TEXT_STEPS`.

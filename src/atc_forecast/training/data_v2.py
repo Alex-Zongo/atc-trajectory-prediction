@@ -48,7 +48,8 @@ class WindowStore:
         self.is_man = (m["kind"] == "maneuver").to_numpy()
         self.ok = ((m["offset0_h_m"] <= 50) & (m["offset0_v_m"].abs() <= 30)).to_numpy()
         self.vr = m["vr_fpm"].to_numpy(np.float32)
-        moving = (m["kind"] != "steady").to_numpy()   # maneuver and uninstructed windows
+        self.is_bg = (m["kind"] == "background").to_numpy()
+        moving = (m["kind"] != "steady").to_numpy()   # maneuver, uninstructed, background
         lat_m = np.isin(m["lateral"], ["L", "R"]) & moving
         ver_m = np.isin(m["vertical"], ["climb", "descend"]) & moving
         spd_m = np.isin(m["speed"], ["accel", "decel"]) & moving
@@ -56,6 +57,7 @@ class WindowStore:
         # axes on which a MAINTAIN is truthful (mirrors messages._steady_axes)
         self.steady = np.stack([~lat_m, ~ver_m & (np.abs(self.vr) < 300),
                                 ~spd_m & ~climbing], 1)
+        self.steady[self.is_bg] = False               # background: no truthful MAINTAIN
         pf = d / prim_file                            # design-A targets (build_primitives_v2.py)
         if pf.exists():
             f = np.load(pf)
@@ -158,7 +160,13 @@ class ZPolicy:
     def draw(self, store: WindowStore, idx, rng):
         z = store.z_true[idx].copy()
         man, st = store.is_man[idx], store.steady[idx]
-        null = (rng.random(len(idx)) < self.p_null) | (~man & ~st.any(1))
+        bg = getattr(store, "is_bg", np.zeros(len(store.is_man), bool))[idx]
+        if bg.any():
+            # background windows carry every "no motion instruction" draw: such a message
+            # arrives at an arbitrary time, not just before an onset (windows_v2._requests)
+            null = bg | (~man & ~st.any(1))
+        else:                                       # datasets without background windows
+            null = (rng.random(len(idx)) < self.p_null) | (~man & ~st.any(1))
         z[~man, 1:] = A.NONE
         clause = man & (rng.random(len(idx)) < self.p_maintain)
         for i in np.where(~null & (~man | clause) & st.any(1))[0]:

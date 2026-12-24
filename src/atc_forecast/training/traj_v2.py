@@ -68,6 +68,9 @@ class Batcher:
         self.policy = ZPolicy(p_null=a.p_null, p_maintain=a.p_maintain)
         self.train = ws.split("train")
         val = ws.split("val")
+        if a.train_kinds:                          # e.g. ADS-B only on background windows
+            keep = ws.meta["kind"].isin(a.train_kinds.split(",")).to_numpy()
+            self.train, val = self.train[keep[self.train]], val[keep[val]]
         self.val = np.sort(np.random.default_rng(123).choice(val, min(a.eval_n, len(val)),
                                                               replace=False))
         if a.condition == "text":
@@ -185,6 +188,9 @@ def main():
     ap.add_argument("--warmup", type=int, default=1000)
     ap.add_argument("--ema", type=float, default=0.999)
     ap.add_argument("--p-null", type=float, default=0.2)
+    ap.add_argument("--train-kinds", default=None,
+                    help="comma list of window kinds to train and validate on (default all), "
+                         "e.g. background for an ADS-B-only model at arbitrary times")
     ap.add_argument("--p-maintain", type=float, default=0.2)
     ap.add_argument("--eval-every", type=int, default=5000)
     ap.add_argument("--eval-n", type=int, default=5000)
