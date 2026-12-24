@@ -68,7 +68,14 @@ bash scripts/server/round1.sh eval
 bash scripts/server/round1.sh delay
 ```
 
-Each stage can be rerun on its own. Training writes `runs/v3/*.pt` with a `.log.jsonl` next to each.
+Each stage can be rerun on its own.
+The `sampler` stage is not part of the full run: it compares samplers at matched cost on the trained models.
+
+```bash
+for E in 0 1 2; do EVAL_SEEDS=$E bash scripts/server/round1.sh sampler > logs/sampler_e$E.log 2>&1 & done; wait
+```
+
+Training writes `runs/v3/*.pt` with a `.log.jsonl` next to each.
 
 Set `WANDB="--wandb --wandb-group round1"` to log to Weights & Biases.
 
@@ -87,6 +94,7 @@ Training is single-seed by design. Every evaluation runs once per sampling seed 
 | `eval_noavail_e<seed>.*` | SBM without the availability flag |
 | `eval_noconf_e<seed>.*` | New SBM and fair baselines with word confidence hidden |
 | `eval_noconf_noavail_e<seed>.*` | SBM without the flag, word confidence hidden (read as one) |
+| `eval_samp_{heun6,euler32,heun12}_e<seed>.*` | Sampler at matched cost: 11, 32 and 23 network calls, against 12 Euler steps in `eval_main` |
 | `delay.json`, `delay_bins.csv` | Scores by response delay |
 | `onset.json` | When sampled turns start, against the true delay |
 

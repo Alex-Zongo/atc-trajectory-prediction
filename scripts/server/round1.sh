@@ -23,6 +23,9 @@
 #   ablation     sine-basis flow and mixture-density model   -
 #   eval         every comparison, per sampling seed       all of the above
 #   delay        delay analyses                            eval
+#   sampler      sampler at matched cost: Heun 6 (11 network calls), Euler 32,
+#                Heun 12 (23 calls), against Euler 12 from eval   ctp, sbm, eval
+#                not part of 'all'; run it on its own:  bash scripts/server/round1.sh sampler
 # The first five are independent: on several GPUs run them at once, e.g.
 #   mkdir -p logs; i=0
 #   for s in sbm sbm_noavail ctp hist text ablation; do
@@ -157,6 +160,20 @@ if want delay; then
   run $PY scripts/analyze_delay_v3.py --pm $RES/eval_main_e0.npz --windows $DATA/windows.parquet \
       --out $RES/delay.json --csv $RES/delay_bins.csv
   run $PY scripts/analyze_onset_v3.py --data $DATA --ctp $CTP --out $RES/onset.json
+fi
+
+# ---------------------------------------------------------------- sampler at matched cost
+# Heun calls the network twice per step except the last: heun N costs 2N-1 calls, euler N costs N.
+# Euler 12 (12 calls) is eval_main. Not part of 'all'.
+if [[ $STAGE == sampler ]]; then
+  for E in $EVAL_SEEDS; do
+    for M in "heun 6" "euler 32" "heun 12"; do
+      set -- $M
+      run $PY -m atc_forecast.evaluation.compose_v2 $EVAL --seed $E --sbm $SBM --ctp $CTP \
+          --constrain --method $1 --nfe $2 --only oracle composed mode \
+          --out $RES/eval_samp_$1$2_e$E.json --per-message $RES/eval_samp_$1$2_e$E.npz $WANDB
+    done
+  done
 fi
 
 echo "round 1 stage '$STAGE' done; results in $RES"
