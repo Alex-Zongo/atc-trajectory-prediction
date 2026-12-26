@@ -118,6 +118,50 @@ for E in 0 1 2; do EVAL_SEEDS=$E $R sampler > logs/r2/sampler_e$E.log 2>&1 & don
 Expected time on the RTX 5000: about 6 h of training (the two transcript-conditioned lanes are the longest), 1-2 h of evaluation and 1-2 h for the sampler comparison.
 Copy `runs/v3b/` and `results/v3b/` back afterwards.
 
+## Round 3: instructions heard during the motion
+
+On synthetic data, the round-2 trajectory model handled turns badly when the instruction came while the aircraft was already turning.
+In dataset v2 that was 41 % of turn windows (the loose onset detection placed t0 after the turn had started), and in round 2 only 6 %, because t0 always sat 2-12 s before a cleanly detected onset.
+On the v2 test set, the round-2 model scored 3,951 m on those windows against 1,994 m for the arXiv model.
+Real transmissions often arrive during the motion: a pilot readback, a heading repeated or amended during the turn, and a few seconds of timing error between the transcript and ADS-B.
+Dataset v3 now draws the delay of instructed maneuvers from U(-8, 12) s instead of U(2, 12) s (`--delay-lo`, `data/windows_v2.py`): a negative delay puts t0 up to 8 s after the motion has started.
+Uninstructed motions keep U(2, 12) s, and background windows are built as in round 2.
+The round-2 data is kept as `data/v3_r2`.
+
+Retrained: the instructed trajectory model, both transcript-conditioned baselines and the sine and mixture-density ablations.
+Not retrained: the SBMs (round 1, `runs/v3`), which read the same vocabularies, and the ADS-B-only models (round 2, `runs/v3b`), which train on background windows only.
+
+On the server, keep the round-2 data and copy the ADS-B-only models into the round-3 folder:
+
+```bash
+cd ~/atc-trajectory-prediction && git pull && mv data/v3 data/v3_r2
+mkdir -p runs/v3c && cp runs/v3b/ctp_none_s0.pt runs/v3b/ctp_none_all_s0.pt runs/v3c/
+```
+
+Then from the laptop:
+
+```bash
+rsync -avhzP data/v3/ user@server:atc-trajectory-prediction/data/v3/
+```
+
+Train in three lanes, then evaluate:
+
+```bash
+export SBM_RUNS=runs/v3 RUNS=runs/v3c RES=results/v3c
+R="bash scripts/server/round1.sh"; mkdir -p logs/r3
+( $R text )                   > logs/r3/laneA.log 2>&1 &
+( $R text_init )              > logs/r3/laneB.log 2>&1 &
+( $R ctp && $R ablation )     > logs/r3/laneC.log 2>&1 &
+wait
+for E in 0 1 2; do EVAL_SEEDS=$E $R eval > logs/r3/eval_e$E.log 2>&1 & done; wait
+$R delay > logs/r3/delay.log 2>&1
+```
+
+Do not run `hist` or `hist_all`: they would retrain the ADS-B-only models copied above.
+The sampler comparison is not repeated (round 2 settled it: Euler 12 is kept).
+Expected time: about 6.5 h of training, set by the transcript-conditioned lane, and 1-2 h of evaluation.
+Copy `runs/v3c/`, `results/v3c/` and `logs/r3/` back afterwards.
+
 ## Training and evaluation seeds
 
 Each model is trained once. The arXiv instruction-conditioned and ADS-B-only CTPs had stopped improving by 40k of 60k steps, so they keep 60k. The SBM and the transcript-conditioned CTP were still improving slowly when they stopped, so they now get 60k + 20k and 100k steps. Override with `SBM_CS_STEPS`, `SBM_HO_STEPS`, `CTP_STEPS` and `TEXT_STEPS`.

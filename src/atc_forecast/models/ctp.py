@@ -161,14 +161,16 @@ class CTP(nn.Module):
         B = mem.shape[0]
         if self.cfg.condition == "atoms":
             z = b["z"] if z is None else z
+            off = b.get("hdg_offset")                  # magnetic declination, recorded speech only
             if z.dim() == 3:
                 K = z.shape[1]
                 mem = mem[:, None].expand(-1, K, -1, -1).reshape(B * K, *mem.shape[1:])
                 state = b["state"][:, None].expand(-1, K, -1).reshape(B * K, 3)
+                off = None if off is None else off[:, None].expand(-1, K).reshape(B * K)
                 z = z.reshape(B * K, 4)
             else:
                 state = b["state"]
-            mem = torch.cat([mem, self.instr(z, state)], 1)
+            mem = torch.cat([mem, self.instr(z, state, off)], 1)
             pad = torch.zeros(mem.shape[:2], dtype=torch.bool, device=mem.device)
         elif self.cfg.condition == "text":
             t, tpad = self.text(b["cs_tokens"], b["tokens"], b["kappa"])

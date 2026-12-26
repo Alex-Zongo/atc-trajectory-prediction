@@ -150,6 +150,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--per-message")
     ap.add_argument("--device", default=None)
+    ap.add_argument("--headings", default="magnetic", choices=("magnetic", "true"),
+                    help="read instructed headings as magnetic (ATC practice) and add the "
+                         "declination before comparing with ADS-B track; 'true' reproduces "
+                         "the arXiv and round-1/2 runs")
     ap.add_argument("--constrain", action="store_true",
                     help="constrained decoding in the SBM (models/sbm.py)")
     add_args(ap)
@@ -159,7 +163,8 @@ def main():
                  group=a.wandb_group, job_type="eval_real")
     fc = Forecaster.load(a.sbm, a.ctp, a.hist_only, a.device,
                          aircraft_db=None if a.aircraft_db == "none" else a.aircraft_db,
-                         spec=WindowSpec(altitude=a.altitude, gap_s=a.gap))
+                         spec=WindowSpec(altitude=a.altitude, gap_s=a.gap),
+                         magnetic_headings=a.headings == "magnetic")
     fc.sbm.constrain = a.constrain
     states = load_states(a.adsb, a.source)
     txs = read_transmissions(a.transmissions)

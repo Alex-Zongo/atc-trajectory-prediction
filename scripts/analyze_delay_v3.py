@@ -12,7 +12,7 @@ delta bins, and conditioning on the semantic label should not degrade as delta g
 Writes per-bin horizontal energy scores (own-aircraft maneuver instructions) for every
 predictor in the per-message file, paired-bootstrap intervals of the gain of SBM sampling + CTP
 over ADS-B only and over SBM most probable + CTP, and a CSV for figures
-(figures/v3/data/delay_bins.csv). Bins: 2-4, 4-6, 6-8, 8-10, 10-12 s.
+(figures/v3/data/delay_bins.csv). Bins: 2-s bins from -8 (round 3) or 2 s to 12 s; bins under 20 windows are skipped.
 """
 import argparse
 import json
@@ -21,7 +21,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-BINS = [(2, 4), (4, 6), (6, 8), (8, 10), (10, 12.01)]
+# dataset v3 round 3 draws delta ~ U(-8, 12) for instructed maneuvers (negative: the message
+# comes after the motion has started); earlier datasets U(2, 12). Empty bins are skipped.
+BINS = [(-8, -4), (-4, 0), (0, 2), (2, 4), (4, 6), (6, 8), (8, 10), (10, 12.01)]
 PRED = ("hist_only", "direct", "mode", "composed", "oracle")
 
 
@@ -49,6 +51,8 @@ def main():
     rows = []
     for lo, hi in BINS:
         m = (delta >= lo) & (delta < hi)
+        if m.sum() < 20:
+            continue
         r = {"lo": lo, "hi": min(hi, 12), "n": int(m.sum())}
         for p, v in es.items():
             r[p] = float(v[m].mean())

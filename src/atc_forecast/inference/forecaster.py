@@ -71,6 +71,7 @@ class Windows:
     request: np.ndarray          # row of the request table each window answers
     fut_vel: np.ndarray | None   # recorded future, when built with future=True
     raw_future: list
+    decl: np.ndarray | None = None  # magnetic declination at the aircraft (deg, east positive)
 
     def __len__(self):
         return len(self.request)
@@ -78,8 +79,12 @@ class Windows:
 
 class Forecaster:
     def __init__(self, sbm, sbm_ck, ctp, hist_only=None, device="cpu",
-                 aircraft_db=DEFAULT_CACHE, spec: WindowSpec = WindowSpec()):
+                 aircraft_db=DEFAULT_CACHE, spec: WindowSpec = WindowSpec(),
+                 magnetic_headings: bool = False):
         self.sbm, self.ctp, self.hist_only = sbm, ctp, hist_only
+        # read instructed headings as magnetic (recorded speech) and add the declination
+        # before the CTP compares them with the true ADS-B track
+        self.magnetic_headings = magnetic_headings
         self.vocab = Vocab.from_itos(sbm_ck["vocab"])
         self.addressed_prior = float(sbm_ck.get("addressed_prior", 0.8))  # SBM training mix
         self.device, self.spec = device, spec
@@ -119,6 +124,10 @@ class Forecaster:
                                   req["icao24"].to_numpy(), req["t0"].to_numpy())]
         st = f["state"]
         v0 = w["hist_vel"][:, -1]
+        decl = None
+        if self.magnetic_headings:
+            from .magnetic import declination
+            decl = declination(w["lat0"], w["lon0"], req["t0"].to_numpy(float))
         return Windows(
             hist=f["hist"], ctx=f["ctx"], center=f["center"],
             state=np.stack([st["trk_deg"], st["alt_ft"], st["gs_kt"]], 1).astype(np.float32),
@@ -128,7 +137,8 @@ class Forecaster:
             lat0=w["lat0"], lon0=w["lon0"], z0=w["z0"], psi=np.arctan2(v0[:, 0], v0[:, 1]),
             icao24=req["icao24"].to_numpy().astype(str), callsign=np.array(cs, dtype=object),
             request=np.asarray(w["request_index"]),
-            fut_vel=f["fut_vel"] if future else None, raw_future=f["raw_future"]), report
+            fut_vel=f["fut_vel"] if future else None, raw_future=f["raw_future"],
+            decl=decl), report
 
     def batch(self, win: Windows, rows, messages, seed_ids=None):
         """Torch batch for windows `rows`, each hearing messages[i] = (words or tokens)."""
@@ -149,6 +159,8 @@ class Forecaster:
              "window_id": np.asarray(rows if seed_ids is None else seed_ids)}
         if win.fut_vel is not None:
             b["fut_vel"] = t(win.fut_vel[rows])
+        if self.magnetic_headings and win.decl is not None:
+            b["hdg_offset"] = t(win.decl[rows])
         return b
 
     def encode(self, message, default_conf: float | None = None):

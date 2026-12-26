@@ -56,6 +56,32 @@ def test_instruction_features_match_numpy():
         assert np.allclose(ref, got, atol=1e-4), slot
 
 
+def test_heading_offset_matches_numpy_and_shifts_the_turn():
+    it = InstructionTokens(16)
+    rng = np.random.default_rng(1)
+    a = rng.integers(0, A.SIZES["lateral"], 64)
+    trk = rng.uniform(0, 360, 64).astype(np.float32)
+    off = rng.uniform(-20, 20, 64).astype(np.float32)
+    ref = A.relative_features("lateral", a, trk, 0, 0, hdg_offset=off)
+    got = it.features("lateral", torch.tensor(a), torch.tensor(trk), torch.zeros(64),
+                      torch.zeros(64), torch.tensor(off)).numpy()
+    assert np.allclose(ref, got, atol=1e-4)
+    # "turn left heading 270" heard at Boston (D = -14) on a true track of 300: the true
+    # target is 256, a 44 deg left turn, not 30
+    l270 = A.lateral_atom(np.array(["L"]), np.array([270.0]))
+    f = A.relative_features("lateral", l270, [300.0], 0, 0, hdg_offset=[-14.0])
+    assert np.isclose(f[0, 2] * 180, -44.0)
+    assert np.allclose(A.relative_features("lateral", a, trk, 0, 0, hdg_offset=0.0),
+                       A.relative_features("lateral", a, trk, 0, 0))
+
+
+def test_declination_at_the_july_airports():
+    from atc_forecast.inference.magnetic import declination
+    t = 1783641604.0                                  # July 2026
+    d = declination([42.36, 37.62], [-71.01, -122.38], [t, t])
+    assert -15.0 < d[0] < -13.0 and 12.0 < d[1] < 14.0
+
+
 def test_ctp_variants_train_and_sample():
     for output in ("basis", "steps"):
         for cond in ("atoms", "none", "text"):

@@ -109,8 +109,13 @@ def describe(slot: str, atom: int) -> str:
     return f"{'increase' if s > 0 else 'reduce'} {v}"
 
 
-def relative_features(slot: str, atoms, trk_deg, alt_ft, gs_kt):
+def relative_features(slot: str, atoms, trk_deg, alt_ft, gs_kt, hdg_offset=0.0):
     """Instruction-token features for atoms [N] against the present state [N].
+
+    hdg_offset [N] (deg) is added to an instructed heading before it is compared with the
+    track. ATC headings are magnetic and ADS-B track is true, so on recorded speech it is the
+    magnetic declination at the aircraft (east positive). Synthetic labels are made from the
+    true exit track, so their offset is zero.
 
     lateral   abs (sin h, cos h), signed turn in the commanded direction / 180,
               (sin, cos) of that turn, consistency (always 1: any turn is possible)
@@ -127,6 +132,7 @@ def relative_features(slot: str, atoms, trk_deg, alt_ft, gs_kt):
     kind, sign, val = t["kind"][a], t["sign"][a], t["value"][a].astype(float)
     on, keep = kind == 2, kind == 1
     if slot == "lateral":
+        val = (val + np.asarray(hdg_offset, float)) % 360
         cur = np.asarray(trk_deg, float)
         d = np.where(sign > 0, (val - cur) % 360, -((cur - val) % 360))
         d = np.where(on, d, 0.0)

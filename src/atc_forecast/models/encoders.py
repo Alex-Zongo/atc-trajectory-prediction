@@ -84,13 +84,15 @@ class InstructionTokens(nn.Module):
             self.register_buffer(f"{s}_sign", torch.tensor(t["sign"]), persistent=False)
             self.register_buffer(f"{s}_value", torch.tensor(t["value"]), persistent=False)
 
-    def features(self, slot, a, trk_deg, alt_ft, gs_kt):
+    def features(self, slot, a, trk_deg, alt_ft, gs_kt, hdg_offset=None):
         """Torch twin of atoms.relative_features (tested equal)."""
         kind = getattr(self, f"{slot}_kind")[a]
         sign = getattr(self, f"{slot}_sign")[a]
         val = getattr(self, f"{slot}_value")[a]
         on, keep = (kind == 2).float(), (kind == 1).float()
         if slot == "lateral":
+            if hdg_offset is not None:              # magnetic instruction -> true heading
+                val = torch.remainder(val + hdg_offset, 360.0)
             d = torch.where(sign > 0, torch.remainder(val - trk_deg, 360.0),
                             -torch.remainder(trk_deg - val, 360.0)) * on
             h = torch.deg2rad(val * on + trk_deg * keep)
@@ -106,13 +108,16 @@ class InstructionTokens(nn.Module):
             f = torch.stack([target / scale, (target - cur) / scale, cons], -1)
         return f * (kind > 0).float()[..., None]
 
-    def forward(self, z, state):
+    def forward(self, z, state, hdg_offset=None):
         """z [..., 4] long (status, lateral, vertical, speed); state [..., 3] float
-        (track deg, altitude ft, ground speed kt). Leading dims are free."""
+        (track deg, altitude ft, ground speed kt); hdg_offset [...] deg added to instructed
+        headings (magnetic declination on recorded speech, None for synthetic data). Leading
+        dims are free."""
         toks = [self.status(z[..., 0]) + self.slot_emb[0]]
         for i, s in enumerate(self.SLOTS, start=1):
             a = z[..., i]
-            f = self.features(s, a, state[..., 0], state[..., 1], state[..., 2])
+            f = self.features(s, a, state[..., 0], state[..., 1], state[..., 2],
+                              hdg_offset if s == "lateral" else None)
             toks.append(self.atom[s](a) + self.feat[s](f) + self.slot_emb[i])
         return torch.stack(toks, -2)
 

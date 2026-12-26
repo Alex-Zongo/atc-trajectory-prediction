@@ -4,8 +4,14 @@
 
 What changed from v1 (data/windows.py), and why:
 
-  prediction time   t0 = onset - delta, delta ~ U(2, 12) s, three draws per maneuver. The
-                    message precedes the maneuver; v1 put t0 at the onset itself.
+  prediction time   t0 = onset - delta, three draws per maneuver. Instructed maneuvers
+                    (dataset v3, round 3) draw delta ~ U(-8, 12) s: the message usually
+                    precedes the motion, but up to 8 s after its start covers a pilot
+                    readback, a heading repeated or amended during the turn, and timing
+                    error between the transcript and ADS-B. With delta in U(2, 12) only, the
+                    CTP never saw an instruction while the aircraft was already turning (6 %
+                    of turn windows, against 41 % in dataset v2) and predicted a second,
+                    delayed turn. Uninstructed motions keep U(2, 12): no message is heard.
   instructed        (dataset v3) a message instructs only the channels that START at the
   channels          onset (instructed_channels). The segmenter cuts a track wherever any of
                     lateral, vertical or speed changes, so a segment boundary can be a level-off
@@ -253,8 +259,10 @@ def refine_onset(track: dict, tb: float, starting: list) -> float:
 class BuildConfig:
     spec: WindowSpec = field(default_factory=WindowSpec)
     delays: int = 3                 # delay draws per maneuver
-    delay_lo: float = 2.0
+    delay_lo: float = -8.0          # instructed maneuvers: up to 8 s after the onset
     delay_hi: float = 12.0
+    uninstr_delay_lo: float = 2.0   # uninstructed motions: always before the onset
+    uninstr_delay_hi: float = 12.0
     steady_every_s: float = 60.0    # one steady window per this much steady flight
     steady_max: int = 3
     background_every_s: float = 60.0  # one background window per this much leg time
@@ -279,8 +287,9 @@ def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
     Background windows put t0 uniformly in time along the leg, with no regard to onsets or
     segments. A transmission that is not an instruction to this aircraft (another aircraft's
     instruction, a handoff, "radar contact") arrives at such a time, and so does an ADS-B-only
-    prediction. Maneuver and uninstructed windows sit 2-12 s before a motion starts, so a
-    model trained on them alone learns that a motion is usually about to begin."""
+    prediction. Maneuver windows sit 8 s after to 12 s before a motion starts and
+    uninstructed windows 2-12 s before, so a model trained on them alone learns that a motion
+    is usually about to begin or under way."""
     seg = seg.sort_values(["leg_id", "seg_idx"]).reset_index(drop=True)
     man = seg[seg["is_maneuver"] & seg["has_onset"] & (seg["n_instructed"] > 0)]
     # uninstructed: a motion starts but no instruction is plausible (approach descent,
@@ -289,9 +298,11 @@ def _requests(seg: pd.DataFrame, cfg: BuildConfig, rng) -> pd.DataFrame:
               & (seg["n_uninstructed"] > 0)]
     rows = []
     # one delay draw per uninstructed onset (three per maneuver), so they stay a minority
-    for kind, src, nd in (("maneuver", man, cfg.delays), ("uninstructed", uni, 1)):
+    for kind, src, nd, lo, hi in (
+            ("maneuver", man, cfg.delays, cfg.delay_lo, cfg.delay_hi),
+            ("uninstructed", uni, 1, cfg.uninstr_delay_lo, cfg.uninstr_delay_hi)):
         for d in range(nd):
-            delta = rng.uniform(cfg.delay_lo, cfg.delay_hi, len(src))
+            delta = rng.uniform(lo, hi, len(src))
             rows.append(pd.DataFrame({"seg_row": src.index, "kind": kind, "draw": d,
                                       "delta": delta, "t0": src["t_start"].to_numpy() - delta}))
     st = seg[~seg["is_maneuver"]]
@@ -506,7 +517,7 @@ def main():
     ap.add_argument("--adsb", default="data/adsb/adsb_*.parquet")
     ap.add_argument("--out", default="data/v3")
     ap.add_argument("--delays", type=int, default=3)
-    ap.add_argument("--delay-lo", type=float, default=2.0)
+    ap.add_argument("--delay-lo", type=float, default=-8.0)
     ap.add_argument("--delay-hi", type=float, default=12.0)
     ap.add_argument("--gap", type=float, default=4.0)
     ap.add_argument("--altitude", default="baro", choices=("baro", "geo"))

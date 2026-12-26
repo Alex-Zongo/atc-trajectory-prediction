@@ -51,7 +51,10 @@ def main():
     ctp, _ = load_ctp(a.ctp, dev)
     m = ws.meta
     turn_col = "instr_lateral" if "instr_lateral" in m else "lateral"     # dataset v3: instructed turns
-    pool = m.index[(m.split == "test") & (m.kind == "maneuver") & m[turn_col].isin(["L", "R"])].to_numpy()
+    # only turns that start after t0 (delta >= 2 s): with a negative delta (round 3) the turn is
+    # already in the history and there is no onset to place
+    pool = m.index[(m.split == "test") & (m.kind == "maneuver") & m[turn_col].isin(["L", "R"])
+                   & (m["delta"] >= 2)].to_numpy()
     idx = np.sort(np.random.default_rng(7).choice(pool, min(a.n, len(pool)), replace=False))
     true_on, samp_on, delta = [], [], []
     for i in range(0, len(idx), 64):

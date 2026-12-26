@@ -63,7 +63,7 @@ class MDN(nn.Module):
     def params(self, b):
         mem = self.hist(b["hist"], b["ctx"], b["wake"], b["engine"], b["n_engines"])
         if self.cfg.condition == "atoms":
-            mem = self.mix_layer(torch.cat([mem, self.instr(b["z"], b["state"])], 1))
+            mem = self.mix_layer(torch.cat([mem, self.instr(b["z"], b["state"], b.get("hdg_offset"))], 1))
         h = self.pool(self.query.expand(mem.shape[0], -1, -1), mem, mem)[0][:, 0]
         K, D = self.cfg.n_comp, self.dim
         out = self.head(h)
