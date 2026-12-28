@@ -42,6 +42,11 @@
 # test messages for intervals.
 #
 # Set WANDB="--wandb --wandb-group round1" to log to Weights & Biases.
+#
+# Later rounds reuse this script with other folders (SBM_RUNS, RUNS, RES); see README.
+# Round 4 (SBMs retrained on the final data/v3, then eval, delay, sampler):
+#   SBM_RUNS=runs/v3d RUNS=runs/v3d RES=results/v3d, stages sbm, sbm_noavail, text_init, eval,
+#   delay, sampler, with the round-3 trajectory models copied into runs/v3d.
 set -euo pipefail
 
 DATA=${DATA:-data/v3}
@@ -176,9 +181,10 @@ fi
 
 # ---------------------------------------------------------------- response delay (fix 9)
 if want delay; then
-  run $PY scripts/analyze_delay_v3.py --pm $RES/eval_main_e0.npz --windows $DATA/windows.parquet \
+  # every sampling seed that has been evaluated, averaged per message
+  run $PY scripts/analyze_delay_v3.py --pm $RES/eval_main_e*.npz --windows $DATA/windows.parquet \
       --out $RES/delay.json --csv $RES/delay_bins.csv
-  run $PY scripts/analyze_onset_v3.py --data $DATA --ctp $CTP --out $RES/onset.json
+  run $PY scripts/analyze_onset_v3.py --data $DATA --ctp $CTP --seeds 0 1 2 --out $RES/onset.json
 fi
 
 # ---------------------------------------------------------------- sampler at matched cost
@@ -195,4 +201,4 @@ if [[ $STAGE == sampler ]]; then
   done
 fi
 
-echo "round 1 stage '$STAGE' done; results in $RES"
+echo "stage '$STAGE' done; results in $RES"

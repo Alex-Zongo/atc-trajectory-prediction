@@ -162,6 +162,48 @@ The sampler comparison is not repeated (round 2 settled it: Euler 12 is kept).
 Expected time: about 6.5 h of training, set by the transcript-conditioned lane, and 1-2 h of evaluation.
 Copy `runs/v3c/`, `results/v3c/` and `logs/r3/` back afterwards.
 
+## Round 4: SBMs retrained on the final dataset, sampler at matched cost
+
+The round-1 SBMs were trained before background windows and the wider delay range were added.
+Round 4 retrains both SBMs (with and without the availability flag) on the final `data/v3`, and the transcript-conditioned CTP initialized from the SBM's text encoder, which depends on it.
+It then repeats every evaluation and runs the sampler comparison on the round-3 trajectory models.
+No data is rebuilt: `data/v3` on the server is the round-3 data, and its SBM messages (`messages_jacktol_cs`, `messages_jacktol_ho`) use the round-1 vocabulary.
+
+Not retrained, copied from round 3: the instruction-conditioned CTP, both ADS-B-only models, the fresh transcript-conditioned CTP, and the sine and mixture-density ablations.
+
+On the server, check that the data matches the laptop (from the laptop, this should list no files), then set up the round-4 folder:
+
+```bash
+rsync -avhzn --delete data/v3/ user@server:atc-trajectory-prediction/data/v3/
+```
+
+```bash
+cd ~/atc-trajectory-prediction && git pull
+mkdir -p runs/v3d logs/r4
+cp runs/v3c/ctp_atoms_s0.pt runs/v3c/ctp_none_s0.pt runs/v3c/ctp_none_all_s0.pt \
+   runs/v3c/ctp_text_fair_s0.pt runs/v3c/ctp_sine_s0.pt runs/v3c/mdn_s0.pt runs/v3d/
+```
+
+Train in two lanes, then evaluate, then compare samplers:
+
+```bash
+export SBM_RUNS=runs/v3d RUNS=runs/v3d RES=results/v3d
+R="bash scripts/server/round1.sh"
+( $R sbm && $R text_init )    > logs/r4/laneA.log 2>&1 &
+( $R sbm_noavail )            > logs/r4/laneB.log 2>&1 &
+wait
+for E in 0 1 2; do EVAL_SEEDS=$E $R eval    > logs/r4/eval_e$E.log 2>&1 & done; wait
+$R delay > logs/r4/delay.log 2>&1
+for E in 0 1 2; do EVAL_SEEDS=$E $R sampler > logs/r4/sampler_e$E.log 2>&1 & done; wait
+```
+
+Do not run `ctp`, `hist`, `hist_all`, `text` or `ablation`: they would retrain the models copied above.
+Expected time: about 7 h for the two SBMs, then about 5 h for the transcript-conditioned CTP initialized from the SBM, then 4-5 h of evaluation and about 3-4 h for the sampler comparison, roughly 20 h in all.
+Check progress with `tail -n 2 logs/r4/*.log`.
+Copy `runs/v3d/`, `results/v3d/` and `logs/r4/` back afterwards.
+
+The sampler stage compares, at matched cost, 6 Heun steps (11 network calls), 32 Euler steps and 12 Heun steps (23 calls) against 12 Euler steps from `eval`; 32 Heun steps (63 calls) is already in `eval`.
+
 ## Training and evaluation seeds
 
 Each model is trained once. The arXiv instruction-conditioned and ADS-B-only CTPs had stopped improving by 40k of 60k steps, so they keep 60k. The SBM and the transcript-conditioned CTP were still improving slowly when they stopped, so they now get 60k + 20k and 100k steps. Override with `SBM_CS_STEPS`, `SBM_HO_STEPS`, `CTP_STEPS` and `TEXT_STEPS`.

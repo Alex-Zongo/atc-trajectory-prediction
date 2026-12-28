@@ -131,7 +131,7 @@ def main_table(R):
             m, s = seed_stat(e, cond, v, "energy_h")
             r[f"ES {v}"], r[f"sd {v}"] = m, s
         r["ES all"] = all_messages(e, cond)
-        for k in ("ade_h", "fde_h", "cov90"):
+        for k in ("ade_h", "fde_h", "minade6_h", "cov90"):
             r[f"{k} own"] = seed_stat(e, cond, "own", k)[0]
         r["cov90 own"] = 100 * r["cov90 own"]                # percent
         rows.append(r)
@@ -229,6 +229,46 @@ def coverage(R):
                  if cond in j.get("calibration", {}) and lv in j["calibration"][cond].get("coverage", {})]
             rows.append({"key": key, "method": label, "nominal": int(float(lv) * 100),
                          "observed": 100 * np.mean(v) if v else np.nan, "observed_all": 100 * np.mean(v) if v else np.nan})
+    return pd.DataFrame(rows)
+
+
+def weighted_all(e, cond, metric):
+    """One aggregate metric over all messages: per-variant means weighted by message count,
+    then averaged over seeds (for metrics without per-message values, such as minADE6)."""
+    vals = []
+    for j in e["json"].values():
+        bc, n = j["by_condition"].get(cond, {}), j.get("variants", {})
+        w = [(n.get(v, 0), bc[v][metric]) for v in bc if metric in bc[v] and n.get(v, 0)]
+        if w:
+            vals.append(sum(a * b for a, b in w) / sum(a for a, _ in w))
+    return float(np.mean(vals)) if vals else np.nan
+
+
+def point_and_spread(R):
+    """Point accuracy (ensemble-mean ADE/FDE, best-of-6 minADE6) on own-aircraft instructions and
+    on all messages, and the spread-skill ratio (RMS sample spread over RMSE of the ensemble mean),
+    pooled over message types and averaged over leads, and at 60 s. A calibrated ensemble of M
+    trajectories has a ratio of sqrt(M / (M + 1)), 0.99 for M = 72; below it is under-dispersed."""
+    e = R.get("main")
+    if e is None:
+        return pd.DataFrame()
+    rows = []
+    for cond in PRED:
+        if not any(cond in j["by_condition"] for j in e["json"].values()):
+            continue
+        r = {"predictor": PRED[cond]}
+        for k in ("ade_h", "fde_h", "minade6_h"):
+            r[f"{k} own"] = seed_stat(e, cond, "own", k)[0]
+            r[f"{k} all"] = weighted_all(e, cond, k)
+        ss = [np.asarray(j["calibration"][cond]["spread_skill_by_lead"]) for j in e["json"].values()
+              if cond in j.get("calibration", {}) and "spread_skill_by_lead" in j["calibration"][cond]]
+        if ss:
+            ss = np.mean(ss, 0)                               # [60 leads, 3 axes: along, cross, vertical]
+            r["spread-skill h"] = float(ss[:, :2].mean())
+            r["spread-skill v"] = float(ss[:, 2].mean())
+            r["spread-skill h 60 s"] = float(ss[-1, :2].mean())
+            r["spread-skill v 60 s"] = float(ss[-1, 2])
+        rows.append(r)
     return pd.DataFrame(rows)
 
 
@@ -340,6 +380,8 @@ def main():
     cmp = comparisons(R, rng, a.boot)
     sem = semantic(R)
     cov = coverage(R)
+    ps = point_and_spread(R)
+    ps.to_csv(out / "point_spread.csv", index=False)
     mt.to_csv(out / "main_table.csv", index=False)
     if not mt.empty:
         (out / "main_table.tex").write_text(to_tex(mt) + "\n")
@@ -355,11 +397,16 @@ def main():
     gain.to_csv(fig / "fig_conf_gain_v3.csv", sep=";", index=False)
 
     seeds = sorted({s for v in R.values() for s in v["json"]})
-    txt = [f"# Round 1 results ({res})", "",
+    txt = [f"# Results ({res})", "",
            f"Sampling seeds: {seeds}. Intervals: paired bootstrap over test messages ({a.boot} resamples), "
            "per-message scores averaged over seeds first. Change = (other - reference) / reference; "
            "negative is better for energy score.", "",
            "## Horizontal energy score (m) by predictor and message type (mean, sd over seeds)", "", md(mt, "{:,.0f}"),
+           "## Point accuracy (m) and spread-skill ratio", "",
+           "ADE/FDE: ensemble mean. minADE6: best of 6 trajectories (one per interpretation group). "
+           "Spread-skill: RMS sample spread over RMSE of the ensemble mean, all message types; "
+           "calibrated value 0.99 for 72 trajectories, lower is under-dispersed.", "",
+           md(ps, "{:,.2f}"),
            "## Paired comparisons (percent change in horizontal energy score)", "", md(cmp),
            "## Reading the transcript (SBM)", "", md(sem, "{:.3f}"),
            "## Coverage of the central intervals (percent)", "", md(cov, "{:.1f}"),

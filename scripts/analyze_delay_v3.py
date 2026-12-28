@@ -1,8 +1,8 @@
 """Response-delay analysis: prediction quality by the time between the transmission and the
 maneuver onset.
 
-Synthetic windows place the prediction origin t0 = onset - delta, delta ~ U(2, 12) s
-(data/windows_v2.py), so delta is the pilot's response delay the CTP must absorb: the
+Synthetic windows place the prediction origin t0 = onset - delta, delta ~ U(-8, 12) s for
+instructed maneuvers in dataset v3 (data/windows_v2.py), so delta is the pilot's response delay the CTP must absorb: the
 transmission is heard at t0 and the recorded maneuver starts delta later. If the CTP models the
 delay rather than averaging over it, its advantage over ADS-B-only prediction should hold across
 delta bins, and conditioning on the semantic label should not degrade as delta grows.
@@ -37,16 +37,20 @@ def boot_gain(a, b, rng, n=2000):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pm", default="results/v2/eval_ho_s0_full.npz")
+    ap.add_argument("--pm", nargs="+", default=["results/v2/eval_ho_s0_full.npz"],
+                    help="per-message files, one per sampling seed; scores are averaged per message")
     ap.add_argument("--windows", default="data/v2/windows.parquet")
     ap.add_argument("--out", default="results/v3/delay.json")
     ap.add_argument("--csv", default="figures/v3/data/delay_bins.csv")
     a = ap.parse_args()
-    z = np.load(a.pm, allow_pickle=True)
+    zs = [np.load(f, allow_pickle=True) for f in a.pm]
+    z = zs[0]
+    for o in zs[1:]:
+        assert np.array_equal(o["row"], z["row"]), "per-message files must cover the same transmissions"
     w = pd.read_parquet(a.windows, columns=["window_id", "delta"]).set_index("window_id")
     own = z["variant"] == "own"
     delta = w.loc[z["window_id"][own], "delta"].to_numpy()
-    es = {p: z[f"{p}/energy_h"][own] for p in PRED if f"{p}/energy_h" in z.files}
+    es = {p: np.mean([o[f"{p}/energy_h"][own] for o in zs], 0) for p in PRED if f"{p}/energy_h" in z.files}
     rng = np.random.default_rng(0)
     rows = []
     for lo, hi in BINS:
@@ -59,7 +63,7 @@ def main():
         r["gain_hist"], r["gain_hist_lo"], r["gain_hist_hi"] = boot_gain(es["hist_only"][m], es["composed"][m], rng)
         r["gain_mode"], r["gain_mode_lo"], r["gain_mode_hi"] = boot_gain(es["mode"][m], es["composed"][m], rng)
         rows.append(r)
-    out = {"source": a.pm, "population": "own-aircraft maneuver instructions", "bins": rows,
+    out = {"source": a.pm, "seeds_averaged": len(a.pm), "population": "own-aircraft maneuver instructions", "bins": rows,
            "spearman_delta_vs_composed": float(pd.Series(delta).corr(pd.Series(es["composed"]), method="spearman")),
            "spearman_delta_vs_hist_only": float(pd.Series(delta).corr(pd.Series(es["hist_only"]), method="spearman"))}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)

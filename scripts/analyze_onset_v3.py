@@ -44,6 +44,8 @@ def main():
     ap.add_argument("--n", type=int, default=3000)
     ap.add_argument("--s", type=int, default=48)
     ap.add_argument("--out", default="results/v3/onset.json")
+    ap.add_argument("--seeds", type=int, nargs="+", default=[0],
+                    help="sampling seeds; their samples are pooled per window")
     ap.add_argument("--device", default=None)
     a = ap.parse_args()
     dev = pick_device(a.device)
@@ -62,7 +64,8 @@ def main():
         b, r = ws.batch(r, dev, ws.z_true[r])
         z = b["z"][:, None]
         with torch.no_grad():
-            V = ctp_samples(ctp, b, z, 1, a.s, 0, 12).cpu().numpy()       # [B, S, 60, 3]
+            V = np.concatenate([ctp_samples(ctp, b, z, 1, a.s, sd, 12).cpu().numpy()
+                                for sd in a.seeds], 1)                 # [B, S x seeds, 60, 3]
         true_on.append(onset(np.asarray(ws.fut_vel[r])))
         samp_on.append(onset(V))
         delta.append(m.loc[r, "delta"].to_numpy())
@@ -82,7 +85,7 @@ def main():
                    "sample_onset_mean": float(np.nanmean(s[k])),
                    "sample_onset_sd_within": float(np.nanmean(np.nanstd(s[k], 1))),
                    "pit_mean": float(pit[k].mean())})
-    res = {"n": int(ok.sum()), "n_no_onset_truth": int((~ok).sum()), "threshold_ms": THR,
+    res = {"seeds": a.seeds, "samples_per_window": a.s * len(a.seeds), "n": int(ok.sum()), "n_no_onset_truth": int((~ok).sum()), "threshold_ms": THR,
            "detector_fit_true_vs_delta": {"slope": det[0], "intercept": det[1],
                                           "corr": float(np.corrcoef(d, t)[0, 1])},
            "samples_fit_mean_onset_vs_delta": {"slope": slope[0], "intercept": slope[1],
