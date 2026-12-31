@@ -100,13 +100,13 @@ aside{display:flex;flex-direction:column;gap:10px}
       <div class="wave" id="wave"></div>
     </div>
     <div class="card" id="c-asr">
-      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8M8 14h5"/></svg>Speech recognition</h2>
+      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8M8 14h5"/></svg>Speech Recognition</h2>
       <p class="sub">The live ATC audio advisory is transcribed as follows, with uncertainty in highlighted words.</p>
       <div class="heard" id="heard"></div>
       <div class="said" id="said"></div>
     </div>
     <div class="card" id="c-sbm">
-      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>Semantic belief model</h2>
+      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>Semantic Belief Model</h2>
       <p class="sub">Who the advisory is for, and what it instructs.</p>
       <div class="lab">Recipient probability</div>
       <div class="rows" id="who"></div>
@@ -114,7 +114,7 @@ aside{display:flex;flex-direction:column;gap:10px}
       <div class="rows" id="what"></div>
     </div>
     <div class="card" id="c-ctp">
-      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20C8 12 12 9 20 4M4 20c6-3 10-4 16-4"/></svg>Trajectory model</h2>
+      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20C8 12 12 9 20 4M4 20c6-3 10-4 16-4"/></svg>Trajectory Predictor</h2>
       <p class="sub">Each predicted future trajectory starts from the current motion, then adds learned motion components via flow matching.</p>
       <canvas id="build" aria-label="Noise flowing to motion coefficients, then motion components combining into predicted trajectories"></canvas>
       <div class="blab" id="blab"></div>
