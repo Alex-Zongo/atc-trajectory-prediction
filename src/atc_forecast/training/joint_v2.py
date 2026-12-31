@@ -6,7 +6,8 @@ Run B   SBM alone, labels of a share of the aircraft only:
     ... --branches sbm --label-frac 0.1 --out runs/v4/sbm_b
 Run C   B + trajectory scores on the transcripts whose labels are hidden:
     ... --branches sbm --label-frac 0.1 --score-weight 1 --scorer runs/v4/mdn_lab.pt --out ...
-Run D   B + matching of transcripts and future trajectories in one space, for comparison:
+Run D   B + matching of transcripts and future trajectories in one space, with callsign
+        mismatches, for comparison:
     ... --branches sbm --label-frac 0.1 --align-weight 1 --out ...
 
 The interpretation Z stays between the branches: the CTP is conditioned on the semantic label in
@@ -46,6 +47,7 @@ from torch import nn
 from ..data import atoms as A
 from ..models.baselines import load_mdn
 from ..models.ctp import CTP, CTPConfig, save_ctp
+from ..models.encoders import callsign_match
 from ..models.sbm import SBM, SBMConfig, save_sbm
 from . import sbm_v2, traj_v2
 from .common import pick_device
@@ -107,20 +109,47 @@ def score_loss(sbm, mdn, b, alpha, width=16):
     return -torch.logsumexp(lq + alpha * (lp - lp.max(1, keepdim=True).values), 1).mean()
 
 
+def nearest_other_callsign(cs):
+    """For each callsign [N, Lc], the row of the batch whose callsign shares the most words with
+    it without being the same, and whether there is one."""
+    eq = (cs[:, None] == cs[None]).float().mean(-1)
+    v, i = eq.masked_fill(eq == 1, -1.0).max(1)
+    return i, v >= 0
+
+
 def align_loss(model, ctp_space, b):
-    """Symmetric contrastive loss between a transcript and the future flown after it."""
+    """Symmetric contrastive loss between a transcript and the future flown after it.
+
+    Only transcripts whose heard callsign equals the ADS-B callsign word for word are paired with
+    the flight: this needs no label, and on synthetic data 99 % of them are for that aircraft.
+    Each of them is also entered a second time with the most similar other callsign of the batch
+    as the aircraft's own. The words are the same but no longer for this aircraft, so this copy
+    must match no flight."""
+    keep = callsign_match(b["cs_tokens"], b["tokens"])[1][:, 0] >= 0.999
+    if keep.sum() < 2:
+        return 0.0 * sum(p.sum() for p in (model.to_text.weight, model.log_scale))
+    k = keep.cpu().numpy()
+    w = torch.as_tensor(np.asarray(b["window_id"])[k], device=keep.device)
+    b = {n: v[keep] for n, v in b.items() if torch.is_tensor(v)}
+
+    def text_vector(text, pad):
+        on = (~pad).float()[..., None]
+        return F.normalize(model.to_text((text * on).sum(1) / on.sum(1)), dim=-1)
+
     text, pad, hist = model.sbm.encode(b)
-    keep = (~pad).float()[..., None]
-    t = F.normalize(model.to_text((text * keep).sum(1) / keep.sum(1)), dim=-1)
+    t = text_vector(text, pad)
     c = ctp_space.encode(b["fut_vel"] - b["center"][:, None])[..., 0]
     y = F.normalize(model.to_traj(torch.cat([c, hist.mean(1).detach()], -1)), dim=-1)
-    s = model.log_scale.clamp(max=math.log(100)).exp() * t @ y.T
+    scale = model.log_scale.clamp(max=math.log(100)).exp()
+    s = scale * t @ y.T
     # two transcripts of one window share its future: both count as matches
-    w = torch.as_tensor(np.asarray(b["window_id"]), device=s.device)
     same = (w[:, None] == w[None]).float()
     target = same / same.sum(1, keepdim=True)
+    i, ok = nearest_other_callsign(b["cs_tokens"])
+    wrong = text_vector(*model.sbm.text(b["cs_tokens"][i[ok]], b["tokens"][ok], b["kappa"][ok]))
+    per_flight = torch.cat([s.T, scale * y @ wrong.T], 1)        # flight against right and wrong copies
     return -0.5 * ((target * F.log_softmax(s, 1)).sum(1).mean()
-                   + (target * F.log_softmax(s.T, 1)).sum(1).mean())
+                   + (target * F.log_softmax(per_flight, 1)[:, :len(s)]).sum(1).mean())
 
 
 def pick_alpha(sbm, mdn, ms, rows, device, grid=(0, .05, .1, .2, .3, .5, .7, 1.0), n=256):

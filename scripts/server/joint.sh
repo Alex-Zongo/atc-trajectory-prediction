@@ -8,7 +8,7 @@
 #   scorer  mixture-density model trained on the same labelled aircraft     -
 #   alpha   prints the best score exponent on labelled validation aircraft  b, scorer
 #   c       b + trajectory scores (set ALPHA from the alpha stage)          scorer
-#   d       b + one shared space for transcripts and trajectories           -
+#   d       b + one shared space, with callsign mismatches                  -
 #   compare C and D against B on test aircraft with hidden labels           b, c, d
 #   a       two branches, shared history encoder, every label               -
 #   eval_a  the paper's evaluation for A                                    a
@@ -33,13 +33,14 @@ timing)
   run $J --branches both --time-test $N --steps $STEPS --out $RUNS/A
   run $SBM --time-test $N --out $RUNS/B
   run $SBM --time-test $N --score-weight 1 --scorer $OLD --allow-leaky-scorer --out $RUNS/C
-  run $SBM --time-test $N --align-weight 1 --out $RUNS/D ;;
+  run $SBM --time-test $N --align-weight 1 --extra-batch 704 --out $RUNS/D ;;
 b)      run $SBM --out $RUNS/sbm_b_$F ;;
 scorer) run $PY -m atc_forecast.training.traj_v2 --data $DATA --model mdn --n-comp 8 --condition atoms \
           --label-frac $LABEL_FRAC --steps $SCORER_STEPS --out $SCORER $WANDB ;;
 alpha)  run $SBM --scorer $SCORER --pick-alpha $RUNS/sbm_b_${F}_sbm.pt --out $RUNS/alpha ;;
 c)      run $SBM --score-weight 1 --scorer $SCORER --score-alpha $ALPHA --out $RUNS/sbm_c_$F ;;
-d)      run $SBM --align-weight 1 --out $RUNS/sbm_d_$F ;;
+d)      # about 37 % of the transcripts have a fully heard callsign: 704 leave about 260 pairs
+        run $SBM --align-weight 1 --extra-batch 704 --out $RUNS/sbm_d_$F ;;
 compare)
   run $PY scripts/server/compare_sbm.py --data $DATA --label-frac $LABEL_FRAC \
       --ref $RUNS/sbm_b_${F}_sbm.pt --sbm C=$RUNS/sbm_c_${F}_sbm.pt D=$RUNS/sbm_d_${F}_sbm.pt \
