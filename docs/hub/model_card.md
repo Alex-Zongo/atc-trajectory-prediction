@@ -27,34 +27,47 @@ p(Y | O, X)  ≈  Σ_Z  q_φ(Z | O, X) · p_θ(Y | X, Z)
 
 | file | contents |
 |---|---|
-| `runs-v2.tar.gz` | the main model and its baselines, first training run: final SBM, CTP, ADS-B-only predictor, transcript-conditioned flow, mixture-density CTP |
+| `models-v3.tar.gz` | **current version**: SBM, CTP, ADS-B-only predictor, mixture-density predictor, direct-transcript predictor |
+| `runs-v2.tar.gz` | the models of the first arXiv version |
 | `SHA256SUMS` | checksums, verified by `scripts/artifacts.py fetch` |
 
-Install into a clone of the repository:
+Install the current models into a clone of the repository, in `models/v3/`:
 
 ```bash
-uv run python scripts/artifacts.py fetch --hub alexzongo --models-only
+uv run --with huggingface_hub python scripts/artifacts.py fetch --hub alexzongo
 ```
 
 Then, for example:
 
 ```python
 from atc_forecast.inference import Forecaster, load_states
-fc = Forecaster.load("runs/v2/sbm_jacktol_ho_s0.pt", "runs/v2/ctp_basis_atoms_zfix_s0.pt")
+fc = Forecaster.load("models/v3/sbm.pt", "models/v3/ctp.pt", constrain=True, magnetic_headings=True)
 ```
 
-## Results (synthetic test set, three training runs)
+The earlier models: `fetch --set v2 --hub alexzongo --models-only`.
 
-Horizontal energy score in metres over 60 s, lower is better, on own-aircraft maneuver instructions: ADS-B only 3,202; SBM most probable + CTP 1,727 ± 2; **SBM sampling + CTP 1,682 ± 5**; semantic label + CTP (reference) 1,556 ± 2. On 4,863 recorded controller transmissions at two airports, transcribed by ATC-fine-tuned recognizers and matched to ADS-B, SBM sampling + CTP lowers the horizontal energy score by 22 % relative to ADS-B only (34 % on heading, altitude or speed instructions); no model was trained, tuned or selected on these data. Details: `docs/v2/results.md` in the repository.
+## Results
+
+Horizontal energy score over 60 s in meters, lower is better, averaged over three sampling seeds. Each model is trained once. Synthetic test set, 7,289 ATC transcripts, 1,705 of them maneuver instructions for the target aircraft:
+
+| | all ATC transcripts | maneuver instructions |
+|---|---|---|
+| ADS-B only | 2,537 | 5,861 |
+| Direct transcript, SBM initialization | 1,744 | **1,820** |
+| Most probable interpretation + CTP | 1,740 | 1,959 |
+| **SBM sampling + CTP** | **1,688** | 1,894 |
+| *Semantic label + CTP (reference)* | *1,562* | *1,725* |
+
+On 9,010 recorded ATC transcripts from two airports, SBM sampling + CTP lowers the score by 17.6 % relative to ADS-B only on the 1,851 heading, altitude and speed instructions, but raises it by 19.5 % over all transcripts. Neither the SBM nor the CTP was trained on these recordings. Part of them was used to train the speech recognizer that transcribed them, including 1,257 of the 1,851 instructions.
 
 ## Intended use and limits
 
 Research on trajectory prediction under communication uncertainty. Not for operational use.
 
-- Trained on synthetic ATC transcripts built from recorded ADS-B over the San Francisco Bay Area (five days), corrupted by a heuristic recognition-error model informed by measured ASR errors.
-- The representation covers heading, altitude and speed instructions. Route change, conditional and procedure instructions, and runway or surface operations, are outside it.
-- The flow with 12 Euler steps is slightly overconfident (nominal 90 % intervals cover 0.86; 32 Heun steps reach 0.90). On recorded speech coverage is 0.81, and the vertical score is worse than ADS-B only overall.
-- Speed targets are compared with ground speed, and headings with track.
+- Trained on synthetic ATC transcripts built from recorded ADS-B over the San Francisco Bay Area (five days), with recognition errors based on three ATC-fine-tuned Whisper models.
+- The representation covers heading, altitude and speed instructions. Route, conditional and procedure instructions, approach and landing clearances, and surface operations are outside it, and can degrade the prediction.
+- The prediction intervals are slightly too narrow: 90 % intervals contain 84.4 % of the recorded positions with 12 Euler steps, and 89.0 % with 32 Heun steps.
+- Real ATC headings are magnetic: use `magnetic_headings=True`. Speed targets are compared with ground speed.
 
 ## Citation
 
@@ -65,6 +78,6 @@ Research on trajectory prediction under communication uncertainty. Not for opera
              McNaughton, Nathan and Bayen, Alexandre and Wei, Peng},
   title   = {Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription},
   year    = {2026},
-  note    = {Software; paper submitted to arXiv}
+  note    = {Software; paper: arXiv:2612.19422}
 }
 ```

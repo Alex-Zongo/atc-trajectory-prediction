@@ -1,8 +1,8 @@
 """The v2 model on real inputs: ADS-B plus a recognizer transcript to forecast futures.
 
     from atc_forecast.inference import Forecaster, load_states
-    fc = Forecaster.load("runs/v2/sbm_jacktol_anyorder_s0.pt",
-                         "runs/v2/ctp_basis_atoms_zfix_s0.pt")
+    fc = Forecaster.load("models/v3/sbm.pt", "models/v3/ctp.pt",
+                         constrain=True, magnetic_headings=True)   # as in the paper, recorded speech
     states = load_states("adsb/*.parquet")                   # OpenSky or adsb.lol
     out = fc.forecast(states, icao24="a1b2c3", t0=1767225600.0,
                       words=[{"word": "united", "probability": 0.98}, ...])
@@ -80,11 +80,13 @@ class Windows:
 class Forecaster:
     def __init__(self, sbm, sbm_ck, ctp, hist_only=None, device="cpu",
                  aircraft_db=DEFAULT_CACHE, spec: WindowSpec = WindowSpec(),
-                 magnetic_headings: bool = False):
+                 magnetic_headings: bool = False, constrain: bool = False):
         self.sbm, self.ctp, self.hist_only = sbm, ctp, hist_only
         # read instructed headings as magnetic (recorded speech) and add the declination
         # before the CTP compares them with the true ADS-B track
         self.magnetic_headings = magnetic_headings
+        # exclude inconsistent instructions while decoding (models/sbm.py)
+        self.sbm.constrain = constrain
         self.vocab = Vocab.from_itos(sbm_ck["vocab"])
         self.addressed_prior = float(sbm_ck.get("addressed_prior", 0.8))  # SBM training mix
         self.device, self.spec = device, spec
@@ -140,13 +142,14 @@ class Forecaster:
             fut_vel=f["fut_vel"] if future else None, raw_future=f["raw_future"],
             decl=decl), report
 
-    def batch(self, win: Windows, rows, messages, seed_ids=None):
-        """Torch batch for windows `rows`, each hearing messages[i] = (words or tokens)."""
+    def batch(self, win: Windows, rows, messages, seed_ids=None, default_conf: float | None = None):
+        """Torch batch for windows `rows`, each hearing messages[i] = (words or tokens).
+        default_conf: see encode()."""
         rows = np.asarray(rows)
         t = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x), dtype=dt).to(self.device)
         toks, kaps = [], []
         for m in messages:
-            ids, kap, _ = self.encode(m)
+            ids, kap, _ = self.encode(m, default_conf)
             toks.append(ids)
             kaps.append(kap)
         b = {"hist": t(win.hist[rows]), "ctx": t(win.ctx[rows]), "center": t(win.center[rows]),

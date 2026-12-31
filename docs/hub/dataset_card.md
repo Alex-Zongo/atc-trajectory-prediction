@@ -30,7 +30,7 @@ Access is gated: requests are approved by hand, for research use under the OpenS
 
 The synthetic transmissions are stored in the `messages_*` folders, the name the code uses for them.
 
-Splits are by flight leg: about 80 % train, 10 % validation, 10 % test. Install with `uv run python scripts/artifacts.py fetch --hub <owner>`.
+Splits are by flight leg: about 80 % train, 10 % validation, 10 % test. Install with `uv run --with huggingface_hub python scripts/artifacts.py fetch --set v2 --hub <owner>`.
 
 ## Source and terms
 

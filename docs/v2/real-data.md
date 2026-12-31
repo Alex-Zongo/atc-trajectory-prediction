@@ -1,4 +1,4 @@
-# Running and evaluating v2 on real data
+# Running and evaluating the models on real data
 
 The models were trained on real ADS-B and simulated transcripts. This page covers real transcripts paired with real ADS-B: how to prepare them, how to run the models on them, how to evaluate, and what such an evaluation measures.
 
@@ -13,7 +13,7 @@ The models were trained on real ADS-B and simulated transcripts. This page cover
 
 ## What you need
 
-1. The checkpoints: `uv run python scripts/artifacts.py fetch --models-only`.
+1. The checkpoints: `uv run python scripts/artifacts.py fetch`, which installs the models of the current paper in `models/v3/`.
 2. Transmissions: one line per controller transmission, with the recognizer's words and confidences, its end time, and who it was for (see below).
 3. ADS-B state vectors covering each transmission, from 40 s before its end to 64 s after.
 4. The OpenSky aircraft database, for wake and engine class. It is downloaded once to `data/cache/` on first use; `--aircraft-db none` treats every type as unknown, which the models were trained to handle.
@@ -38,7 +38,7 @@ JSON lines, one object per transmission:
 | `id` | any string |
 | `t_end` | end of the transmission, unix seconds or ISO 8601 (`"2026-01-01T00:00:12.4Z"`). It is the prediction time t0; `--t0-offset` shifts it |
 | `words` | the recognizer's words. Each takes `word` (or `text`) and `probability` (or `prob`, `confidence`); other keys are ignored. faster-whisper's `word.word` / `word.probability`, and this repository's `asr/transcribe.py` output, fit as they are |
-| `text` | instead of `words`, when the recognizer gives no confidences; every word then gets `--default-conf` (1.0) |
+| `text` | instead of `words`, when the recognizer gives no confidences; the words are then marked as having no confidence, which the SBM was trained for (`--default-conf` sets a value instead; the older models read a missing confidence as 1) |
 | `icao24` | the recipient's 24-bit address, when the matching gives it; otherwise |
 | `callsign` | its ICAO callsign (`UAL2`), looked up in the ADS-B within `--match-window` seconds (300) |
 | `group` | optional label to break the scores down by: instruction type, sector, recognizer, ... |
@@ -72,10 +72,12 @@ Each window needs the aircraft airborne above 50 kt, with no raw gap over 4 s in
 ```bash
 uv run python -m atc_forecast.evaluation.real_v2 \
     --transmissions transmissions.jsonl --adsb "adsb/*.parquet" \
-    --sbm runs/v2/sbm_jacktol_ho_s0.pt --ctp runs/v2/ctp_basis_atoms_zfix_s0.pt \
-    --hist-only runs/v2/ctp_basis_none_s0.pt --scene-radius-nm 40 \
+    --sbm models/v3/sbm.pt --ctp models/v3/ctp.pt --constrain \
+    --hist-only models/v3/ads_b_only.pt --scene-radius-nm 40 \
     --out results/real.json --per-message results/real_messages.jsonl [--wandb]
 ```
+
+These are the settings of the paper: `--constrain` keeps the decoded instructions consistent, and instructed headings are read as magnetic and converted to true by default (`--headings true` turns the conversion off). To reproduce earlier results of the first arXiv version, use its models, `--headings true`, and no `--constrain`.
 
 Every condition runs on the same windows with the same seeds:
 
@@ -105,8 +107,8 @@ For batches of thousands of transmissions, use a GPU. On an M4 Pro, 300 transmis
 ```python
 from atc_forecast.inference import Forecaster, load_states
 
-fc = Forecaster.load("runs/v2/sbm_jacktol_ho_s0.pt", "runs/v2/ctp_basis_atoms_zfix_s0.pt",
-                     hist_only="runs/v2/ctp_basis_none_s0.pt")
+fc = Forecaster.load("models/v3/sbm.pt", "models/v3/ctp.pt", hist_only="models/v3/ads_b_only.pt",
+                     constrain=True, magnetic_headings=True)
 states = load_states("traces/**/*.json", source="readsb")
 out = fc.forecast(states, icao24="a1b2c3", t0=1767225612.4, words=words)
 ```
@@ -134,7 +136,7 @@ What it does not separate:
 - **Semantic accuracy** (did the SBM read the instruction right) needs a human label per transmission. Without one, `readings` in the per-message file are the place to judge it.
 - **Which aircraft the transmission was for**, in the scene condition, is taken from the matching. A wrong match shows up as a low `p_addressee` (probability that the matched aircraft is the recipient) with the true aircraft elsewhere.
 
-On the synthetic test set the main model scores 1,682 m on own-aircraft maneuver instructions (mean of three runs), against 3,202 for the ADS-B-only model. On real speech the gap shrinks by however much the recognizer's real errors exceed the simulated channel; the unknown-token share and `status_mean` are the first signs of it.
+On the synthetic test set the main model scores 1,894 m on maneuver instructions for the target aircraft, against 5,861 m for the ADS-B-only model. On recorded transcripts the gain is smaller, 17.6 % on heading, altitude and speed instructions, and over all recorded transcripts the ADS-B-only model is more accurate. Compare groups of transmissions before drawing conclusions from an overall score; the unknown-token share and `status_mean` are the first signs of a mismatch with the training data.
 
 ## Checks behind the interface
 

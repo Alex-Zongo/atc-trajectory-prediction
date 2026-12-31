@@ -1,3 +1,5 @@
+> This page rebuilds the models of the first arXiv version (`data-v2`). The current models are trained with [`scripts/server/`](../../scripts/server/README.md).
+
 # v2 pipeline: data, training, evaluation
 
 How to rebuild every v2 result from raw ADS-B, and where each piece lives. To run the trained models on your own data instead, see [real-data.md](real-data.md); for the results themselves, [results.md](results.md).

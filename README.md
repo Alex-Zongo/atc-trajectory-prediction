@@ -69,7 +69,7 @@ Recorded OpenSky ADS-B over the San Francisco Bay Area, with ATC transcripts con
 
 ### Results on recorded ATC transcripts
 
-9,010 transmissions from LiveATC.net feeds at two airports, transcribed automatically and paired with ADS-B. They have no verified semantic labels, so predictions are compared with the trajectory flown. Neither the SBM nor the CTP was trained on them. Change in horizontal energy score with SBM sampling + CTP relative to ADS-B only:
+9,010 transmissions from LiveATC.net feeds at two airports, transcribed automatically and paired with ADS-B. They have no verified semantic labels, so predictions are compared with the trajectory flown. Neither the SBM nor the CTP was trained on them. Part of the recordings was also used to train the speech recognizer, including 1,257 of the 1,851 instructions below. Change in horizontal energy score with SBM sampling + CTP relative to ADS-B only:
 
 | ATC transcripts | n | change |
 |---|---|---|
@@ -99,7 +99,7 @@ Each view can show the sampled trajectories, the 50 % and 90 % regions where the
 ```bash
 uv sync --extra demo                                           # in a fresh clone; otherwise --all-extras
 gh auth login                                                  # once
-uv run python scripts/artifacts.py fetch --models-only --demo  # main models + the demo's extra models and data (~80 MB)
+uv run python scripts/artifacts.py fetch --models-only --demo  # models of the first arXiv version + the demo's extra models and data (~80 MB)
 uv run uvicorn demo.server.app:app --port 7860                 # then open http://localhost:7860
 ```
 
@@ -118,28 +118,26 @@ PyTorch picks CUDA, then Apple MPS, then CPU; override with `--device`.
 
 ## Get the trained models
 
-> The released weights and dataset are those of the **first arXiv version** of the paper. The models of the current version are not released yet, so the released ones do not reproduce the tables above.
-
-The weights are release assets, not in git. The processed dataset is derived from OpenSky data, so it is shared only through a gated Hugging Face dataset: request access on its page first.
+The weights are release assets, not in git. The default release, `data-v3`, holds the models of the current paper, which give the results above:
 
 ```bash
-gh auth login                                          # once
-uv run python scripts/artifacts.py fetch --models-only # the main model and its baselines (~38 MB)
-hf auth login                                          # once, after access is granted
-uv run python scripts/artifacts.py fetch --hub alexzongo   # the models and the processed v2 dataset (~2 GB)
+gh auth login                             # once
+uv run python scripts/artifacts.py fetch  # into models/v3/ (~38 MB)
 ```
 
-The models are also on the Hub (`fetch --hub alexzongo --models-only`).
+They are also on the [Hugging Face Hub](https://huggingface.co/alexzongo/atc-trajectory-prediction): `uv run --with huggingface_hub python scripts/artifacts.py fetch --hub alexzongo`.
 
 | checkpoint | what it is |
 |---|---|
-| `runs/v2/sbm_jacktol_ho_s0.pt` | final semantic belief model: callsign contrast and handoff phrases (vocabulary included) |
-| `runs/v2/ctp_basis_atoms_zfix_s0.pt` | conditional trajectory predictor: flow on 18 PCA coefficients (basis included) |
-| `runs/v2/ctp_basis_none_s0.pt` | ADS-B-only predictor: the same history encoder and flow, without instruction tokens |
-| `runs/v2/anchors_atoms_zfix_s0.pt` | mixture-density CTP: a Gaussian mixture over the same coefficients, similar accuracy on maneuver instructions, coverage closer to nominal, one network call |
-| `runs/v2/ctp_basis_text_s0.pt` | transcript-conditioned flow (no SBM): the trajectory predictor conditioned on the transcript tokens directly |
+| `models/v3/sbm.pt` | semantic belief model (vocabulary included) |
+| `models/v3/ctp.pt` | conditional trajectory predictor: flow on 18 PCA coefficients (basis included) |
+| `models/v3/ads_b_only.pt` | ADS-B-only predictor: the same history encoder and flow, without instruction tokens |
+| `models/v3/mixture_density.pt` | mixture-density predictor over the same coefficients: similar accuracy, better coverage, faster, less smooth trajectories |
+| `models/v3/direct_transcript.pt` | flow conditioned directly on the transcript, with its text encoder initialized from the SBM |
 
-Downloads are checked against `SHA256SUMS`. Without the GitHub CLI, download the assets from the `data-v2` release page and run `fetch --from <folder>`.
+Downloads are checked against `SHA256SUMS`. Without the GitHub CLI, download the assets from the `data-v3` release page and run `fetch --from <folder>`.
+
+**Models of the first arXiv version.** They stay available in the `data-v2` release and install into `runs/v2/`, so results obtained with them can still be reproduced: `uv run python scripts/artifacts.py fetch --set v2 --models-only`. Their processed dataset is derived from OpenSky data and shared only through a gated Hugging Face dataset: request access on its page, run `hf auth login`, then `uv run --with huggingface_hub python scripts/artifacts.py fetch --set v2 --hub alexzongo` (~2 GB). The dataset of the current version is not published.
 
 ## Run it on your data
 
@@ -148,7 +146,9 @@ Real transcripts plus ADS-B, from OpenSky or adsb.lol:
 ```python
 from atc_forecast.inference import Forecaster, load_states
 
-fc = Forecaster.load("runs/v2/sbm_jacktol_ho_s0.pt", "runs/v2/ctp_basis_atoms_zfix_s0.pt")
+fc = Forecaster.load("models/v3/sbm.pt", "models/v3/ctp.pt",
+                     constrain=True,            # consistent instructions only, as in the paper
+                     magnetic_headings=True)    # real ATC headings are magnetic, ADS-B tracks are true
 states = load_states("adsb/*.parquet")                 # or adsb.lol traces: source="readsb"
 out = fc.forecast(states, icao24="a1b2c3", t0=1767225612.4,
                   words=[{"word": "united", "probability": 0.98}, ...])   # faster-whisper words
@@ -156,13 +156,15 @@ out["readings"]                       # most probable structured instruction rep
 out["lat"], out["lon"], out["alt_ft"] # 72 future trajectories x 60 s
 ```
 
+When the recognizer gives no word confidences, pass the plain text, or words without a `probability`: the SBM is then told that they are missing. Do not fill them with 1. To predict from synthetic transcripts whose headings are true tracks, leave `magnetic_headings` out.
+
 To evaluate a set of matched transmissions against what the aircraft then flew:
 
 ```bash
 uv run python -m atc_forecast.evaluation.real_v2 \
     --transmissions transmissions.jsonl --adsb "adsb/*.parquet" \
-    --sbm runs/v2/sbm_jacktol_ho_s0.pt --ctp runs/v2/ctp_basis_atoms_zfix_s0.pt \
-    --hist-only runs/v2/ctp_basis_none_s0.pt --scene-radius-nm 40 \
+    --sbm models/v3/sbm.pt --ctp models/v3/ctp.pt --constrain \
+    --hist-only models/v3/ads_b_only.pt --scene-radius-nm 40 \
     --out results/real.json --per-message results/real_messages.jsonl
 ```
 

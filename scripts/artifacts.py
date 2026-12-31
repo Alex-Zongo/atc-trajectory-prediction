@@ -1,18 +1,20 @@
 """Share the trained weights and prepared data through a GitHub Release.
 
 `runs/` and `data/` are gitignored, since they are far too large for git. They travel as
-assets of one release (by default `data-v1`) on the same repository, so anyone who can see
+assets of one release (by default `data-v3`) on the same repository, so anyone who can see
 the repository can fetch them, from any branch, with one command:
 
-    python scripts/artifacts.py fetch --models-only        # v2: main model and baselines (~38 MB)
-    python scripts/artifacts.py fetch --hub <owner>        # v2: + dataset (~2 GB, gated)
-    python scripts/artifacts.py fetch --all-runs           # v2: + every training run (~110 MB), if published
-    python scripts/artifacts.py fetch --models-only --demo # v2: + the web demo's extra models and data (~45 MB)
+    python scripts/artifacts.py fetch                      # v3: the models of the current paper, into models/v3/
+    python scripts/artifacts.py fetch --set v2 --models-only   # v2: the models of the first arXiv version
+    python scripts/artifacts.py fetch --set v2 --hub <owner>   # v2: + its dataset (~2 GB, gated)
+    python scripts/artifacts.py fetch --models-only --demo # v2: + the local web demo's extra models and data
     python scripts/artifacts.py fetch --set v1             # v1 (release data-v1, ~420 MB)
+
+`--demo` and `--all-runs` exist for v2 only and select it.
 
 and the owner publishes them with
 
-    python scripts/artifacts.py publish [--set v1]         # creates or updates the release
+    python scripts/artifacts.py publish [--set v2]         # creates or updates the release
 
 The same bundles can also live on the Hugging Face Hub (models in a model repository, the
 dataset in a dataset repository; both created private, the owner makes them public). The v2
@@ -35,6 +37,11 @@ Every asset is listed in SHA256SUMS and verified after download, so a truncated 
 fails loudly instead of loading a broken checkpoint. Fetching needs the GitHub CLI (`gh`),
 logged in with access to the repository; without it, download the assets from the release
 page by hand and run `fetch --from <folder>`.
+
+Bundles, v3 (release data-v3), the models of the current paper, installed under models/v3/:
+
+  models-v3.tar.gz    sbm.pt, ctp.pt, ads_b_only.pt, mixture_density.pt, direct_transcript.pt
+                      (the v3 dataset is not published)
 
 Bundles, v2 (release data-v2):
 
@@ -79,6 +86,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STAGE = ROOT / ".artifacts"
 SETS = {
+    # name in the archive: file it is built from
+    "v3": ("data-v3", {
+        "models-v3.tar.gz": {"models/v3/sbm.pt": "runs/v3d/sbm_ho_avail_s0.pt",
+                             "models/v3/ctp.pt": "runs/v3d/ctp_atoms_s0.pt",
+                             "models/v3/ads_b_only.pt": "runs/v3d/ctp_none_s0.pt",
+                             "models/v3/mixture_density.pt": "runs/v3d/mdn_s0.pt",
+                             "models/v3/direct_transcript.pt": "runs/v3d/ctp_text_fair_init_s0.pt"},
+    }),
     "v2": ("data-v2", {
         "runs-v2.tar.gz": ["runs/v2/sbm_jacktol_ho_s0.pt", "runs/v2/ctp_basis_atoms_zfix_s0.pt",
                            "runs/v2/ctp_basis_none_s0.pt", "runs/v2/anchors_atoms_zfix_s0.pt",
@@ -99,11 +114,13 @@ SETS = {
                         "data/windows_raw/windows.npz", "data/windows_raw/windows_meta.parquet"],
     }),
 }
-MODELS = {"v2": "runs-v2.tar.gz", "v1": "runs.tar.gz"}
+DEFAULT_SET = "v3"
+MODELS = {"v3": "models-v3.tar.gz", "v2": "runs-v2.tar.gz", "v1": "runs.tar.gz"}
 OPTIONAL = {"runs-v2-all.tar.gz": "all_runs",     # built and fetched only with --all-runs
             "runs-v2-demo.tar.gz": "demo"}       # ... and with --demo
 HUB_ONLY = {"v2": {"dataset-v2.tar"}}            # OpenSky-derived: gated Hub dataset, never a release
 HUB_CARDS = {"model": ROOT / "docs/hub/model_card.md", "dataset": ROOT / "docs/hub/dataset_card.md"}
+NOTES = ROOT / "docs/releases"                    # <release>.md, the text of the GitHub release
 ADSB_GLOB = "data/adsb/adsb_*.parquet"
 
 
@@ -145,7 +162,7 @@ def hub_api():
 
 def hub_kind(name: str) -> str:
     """Model bundles go to the model repository, everything else to the dataset repository."""
-    return "model" if name.startswith("runs") else "dataset"
+    return "model" if name.startswith(("runs", "models")) else "dataset"
 
 
 def hub_publish(a, assets):
@@ -162,7 +179,11 @@ def hub_publish(a, assets):
             api.upload_file(path_or_fileobj=str(HUB_CARDS[kind]), path_in_repo="README.md",
                             repo_id=repo[kind], repo_type=kind)
         sums = STAGE / f"SHA256SUMS.{kind}"
-        sums.write_text("".join(f"{sha256(p)}  {p.name}\n" for p in mine))
+        lines = {p.name: sha256(p) for p in mine}
+        if api.file_exists(repo[kind], "SHA256SUMS", repo_type=kind):     # keep earlier versions' checksums
+            old = Path(api.hf_hub_download(repo[kind], "SHA256SUMS", repo_type=kind)).read_text()
+            lines = {n: d for d, n in map(str.split, old.splitlines())} | lines
+        sums.write_text("".join(f"{d}  {n}\n" for n, d in lines.items()))
         for p in mine + [sums]:
             api.upload_file(path_or_fileobj=str(p), path_in_repo=p.name if p != sums else "SHA256SUMS",
                             repo_id=repo[kind], repo_type=kind)
@@ -196,13 +217,14 @@ def publish(a):
     STAGE.mkdir(exist_ok=True)
     assets = []
     for name, members in bundles(a).items():
-        missing = [m for m in members if not (ROOT / m).exists()]
+        members = members if isinstance(members, dict) else {m: m for m in members}
+        missing = [m for m in members.values() if not (ROOT / m).exists()]
         if missing:
             sys.exit(f"cannot build {name}, missing: {', '.join(missing)}")
         out = STAGE / name
         with tarfile.open(out, "w:gz" if name.endswith(".gz") else "w") as tar:
-            for m in members:
-                tar.add(ROOT / m, arcname=m)
+            for arc, m in members.items():
+                tar.add(ROOT / m, arcname=arc)
         assets.append(out)
         print(f"built {name} ({out.stat().st_size / 1e6:.0f} MB)")
     if a.adsb:
@@ -225,10 +247,12 @@ def publish(a):
     if exists:
         gh("release", "upload", a.release, *map(str, assets), "--clobber")
     else:
+        notes = NOTES / f"{a.release}.md"
+        text = (["--notes-file", str(notes)] if notes.exists() else
+                ["--notes", "Model weights and prepared data for this repository. Install them with "
+                            f"`python scripts/artifacts.py fetch --set {a.set}`."])
         gh("release", "create", a.release, *map(str, assets), "--title",
-           f"Trained weights and data ({a.release})", "--notes",
-           "Model weights and prepared data for this repository. Install them with "
-           "`python scripts/artifacts.py fetch`.")
+           f"Trained weights ({a.release})", *text)
     print(f"published {len(assets)} assets to release {a.release}")
 
 
@@ -282,8 +306,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("publish", help="pack runs/ and data/ and upload them to the release")
-    p.add_argument("--set", default="v2", choices=tuple(SETS))
-    p.add_argument("--release", default=None, help="default: data-v2 or data-v1")
+    p.add_argument("--set", default=None, choices=tuple(SETS), help=f"default: {DEFAULT_SET}")
+    p.add_argument("--release", default=None, help="default: data-<set>")
     p.add_argument("--adsb", action="store_true",
                    help="also publish the raw ADS-B; only on a private repository")
     p.add_argument("--dry-run", action="store_true", help="build the assets, upload nothing")
@@ -291,8 +315,8 @@ def main():
     p.add_argument("--demo", action="store_true", help="also the web demo's models and data (runs-v2-demo.tar.gz)")
     p.add_argument("--models-only", action="store_true", help="only the model checkpoints, no dataset")
     f = sub.add_parser("fetch", help="download, verify and unpack the release assets")
-    f.add_argument("--set", default="v2", choices=tuple(SETS))
-    f.add_argument("--release", default=None, help="default: data-v2 or data-v1")
+    f.add_argument("--set", default=None, choices=tuple(SETS), help=f"default: {DEFAULT_SET}")
+    f.add_argument("--release", default=None, help="default: data-<set>")
     f.add_argument("--models-only", action="store_true", help="only the model checkpoints")
     f.add_argument("--all-runs", action="store_true", help="also every training run (runs-v2-all.tar.gz)")
     f.add_argument("--demo", action="store_true", help="also the web demo's models and data (runs-v2-demo.tar.gz)")
@@ -306,6 +330,11 @@ def main():
         q.add_argument("--hub-dataset", default=None,
                        help="dataset repository id (default OWNER/atc-trajectory-prediction-data)")
     a = ap.parse_args()
+    if a.demo or a.all_runs:                       # bundles that exist for v2 only
+        if a.set not in (None, "v2"):
+            ap.error("--demo and --all-runs exist for --set v2 only")
+        a.set = "v2"
+    a.set = a.set or DEFAULT_SET
     a.release = a.release or SETS[a.set][0]
     publish(a) if a.cmd == "publish" else fetch(a)
 

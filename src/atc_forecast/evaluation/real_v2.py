@@ -2,8 +2,8 @@
 
     python -m atc_forecast.evaluation.real_v2 \
         --transmissions transmissions.jsonl --adsb "adsb/*.parquet" [--source readsb] \
-        --sbm runs/v2/sbm_jacktol_anyorder_s0.pt --ctp runs/v2/ctp_basis_atoms_zfix_s0.pt \
-        [--hist-only runs/v2/ctp_basis_none_s0.pt] [--scene-radius-nm 40] \
+        --sbm models/v3/sbm.pt --ctp models/v3/ctp.pt --constrain \
+        [--hist-only models/v3/ads_b_only.pt] [--scene-radius-nm 40] \
         --out results/real.json [--per-message results/real_messages.jsonl]
 
 Input, one JSON object per line (asr/transcribe.py writes the word part):
@@ -95,7 +95,7 @@ def scene_status(fc, states, win, rows, msgs, txs, a):
         near = [x for x in near if x != win.icao24[r]][:a.max_aircraft - 1]
         reqs += [(x, tx.t0) for x in near]
         owner += [j] * len(near)
-    q_addr = fc.status(fc.batch(win, rows, msgs, seed_ids=win.request[rows]))
+    q_addr = fc.status(fc.batch(win, rows, msgs, seed_ids=win.request[rows], default_conf=a.default_conf))
     r_other = {j: [] for j in range(len(rows))}
     if reqs:
         cw, _ = fc.windows(states, pd.DataFrame(reqs, columns=["icao24", "t0"]), future=False)
@@ -103,7 +103,7 @@ def scene_status(fc, states, win, rows, msgs, txs, a):
             own = np.asarray(owner)[cw.request]
             for i in range(0, len(cw), 256):
                 sl = np.arange(i, min(i + 256, len(cw)))
-                q = fc.status(fc.batch(cw, sl, [msgs[own[k]] for k in sl]))
+                q = fc.status(fc.batch(cw, sl, [msgs[own[k]] for k in sl], default_conf=a.default_conf))
                 for k, qq in zip(sl, q):
                     r_other[own[k]].append(qq[:2].sum())
     p, top, n = [], [], []
@@ -131,8 +131,9 @@ def main():
     ap.add_argument("--method", default="euler", choices=("euler", "heun"))
     ap.add_argument("--t0-offset", type=float, default=0.0,
                     help="seconds added to t_end to get the prediction time")
-    ap.add_argument("--default-conf", type=float, default=1.0,
-                    help="confidence for words given without one")
+    ap.add_argument("--default-conf", type=float, default=None,
+                    help="confidence for words given without one (default: marked unavailable for "
+                         "an SBM trained for it, 1 for the older ones)")
     ap.add_argument("--match-window", type=float, default=300.0,
                     help="seconds around t_end to find a callsign in the ADS-B")
     ap.add_argument("--scene-radius-nm", type=float, default=0.0,
@@ -164,8 +165,7 @@ def main():
     fc = Forecaster.load(a.sbm, a.ctp, a.hist_only, a.device,
                          aircraft_db=None if a.aircraft_db == "none" else a.aircraft_db,
                          spec=WindowSpec(altitude=a.altitude, gap_s=a.gap),
-                         magnetic_headings=a.headings == "magnetic")
-    fc.sbm.constrain = a.constrain
+                         magnetic_headings=a.headings == "magnetic", constrain=a.constrain)
     states = load_states(a.adsb, a.source)
     txs = read_transmissions(a.transmissions)
     for tx in txs:
@@ -195,7 +195,7 @@ def main():
             ids, _, nu = fc.encode(m, a.default_conf)
             unk[0] += nu
             unk[1] += int((ids > 0).sum())
-        b = fc.batch(win, rows, msgs, seed_ids=win.request[rows])
+        b = fc.batch(win, rows, msgs, seed_ids=win.request[rows], default_conf=a.default_conf)
         y = np.cumsum(win.fut_vel[rows], axis=-2)
         raw = pad_raw([win.raw_future[r] for r in rows])
         q = fc.status(b)
