@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATC-conditioned trajectory prediction</title>
+<meta name="claude:search" content="An animated radar-scope prototype of an air traffic control demo. Aircraft move across a dark sector display while a controller's advisory from a live ATC audio feed is transcribed, attributed to an aircraft, given semantic interpretations and turned into colour-coded predicted trajectories with probability regions. The viewer plays scenes, pauses, and steps through each transmission.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#071017;--scope:#0a141c;--panel:#0f1b25;--card:#132230;--line:#22384a;--ink:#dce6ee;--mut:#8aa0b2;--ring:#1d3242;--ac:#9fe8c0;--reg:#bcd7ff;--hi:#ffffff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:12px max(16px,2vw)}
+h1{font-size:22px;line-height:1.05;margin:0;font-weight:700}
+h1 small{display:block;font-size:13px;font-weight:400;color:var(--mut);margin-top:4px}
+.tabs,.ctl{display:flex;gap:6px;flex-wrap:wrap}
+.ctl{margin-left:auto}
+button,select{font:inherit;font-size:14px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;min-height:40px;padding:0 14px;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--reg);outline-offset:2px}
+button[aria-pressed=true]{background:#1f3a52;border-color:#4b7aa0}
+main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);gap:14px;padding:0 max(16px,2vw) 16px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+.scopewrap{align-self:start;background:var(--scope);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+#scope{width:100%;aspect-ratio:4/3;display:block}
+.bar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line)}
+.clock{font:600 14px "IBM Plex Mono",monospace;min-width:72px;text-align:right}
+.track{position:relative;flex:1;height:26px}
+#time{width:100%;margin:0;position:absolute;top:4px;accent-color:#6fa8d6}
+.mk{position:absolute;top:0;width:3px;height:26px;background:var(--mut);opacity:.5;pointer-events:none}
+.mk.f{background:#ffd27a;opacity:.95;width:4px}
+.hint{padding:4px 12px 0;color:var(--mut);font-size:13px}
+.bar button{min-height:34px;padding:0 10px}
+#scope{cursor:grab}#scope.drag{cursor:grabbing}
+.row.pick{cursor:pointer;border-radius:6px}.row.pick:hover{background:#17293a}.row.sel{background:#1f3a52}.row.dim{opacity:.4}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;padding:6px 12px 10px;color:var(--mut);font-size:13px}
+.legend i{display:inline-block;width:18px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.legend i.dots{width:24px;background:radial-gradient(circle,#8fbfe0 0 2px,transparent 2.5px) 0 50%/8px 10px repeat-x}
+aside{display:flex;flex-direction:column;gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;opacity:.45;transition:opacity .4s,border-color .4s}
+.card.on{opacity:1;border-color:#4b7aa0}
+.card.done{opacity:1}
+.card h2{font-size:15px;margin:0 0 2px;display:flex;align-items:center;gap:8px}
+.card h2 svg{flex:none}
+.card p.sub{margin:0 0 8px;color:var(--mut);font-size:13px}
+.wave{display:flex;align-items:center;gap:3px;height:28px;margin:4px 0 6px}
+.wave b{width:4px;border-radius:2px;background:#4b7aa0;height:4px}
+.card.on .wave b{animation:w .5s ease-in-out infinite alternate;background:#8cc4f0}
+@keyframes w{to{height:26px}}
+.heard span{opacity:0;transition:opacity .25s}
+.heard span.v{opacity:1}
+.heard{display:flex;flex-wrap:wrap;gap:4px;min-height:30px}
+.heard span{padding:1px 6px;border-radius:5px;background:#1a2d3d;font-size:14px}
+.said{font-size:12px;color:var(--mut);margin-top:6px;min-height:16px}
+.said b{font-weight:500;color:#b9c8d4}
+.heard span.low{background:#3d2a14;color:#ffd9a0;box-shadow:inset 0 -2px 0 #e0a040}
+.rows{display:grid;gap:5px;margin:4px 0 8px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 90px 44px;align-items:center;gap:8px;font-size:14px}
+.row .b{height:8px;background:#1a2d3d;border-radius:4px;overflow:hidden}
+.row .b i{display:block;height:100%;width:0;border-radius:4px;transition:width .8s ease-out;background:#8cc4f0}
+.row .v{text-align:right;font:600 13px "IBM Plex Mono",monospace}
+.row .n{display:flex;align-items:center;gap:7px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sw{flex:none;width:12px;height:12px;border-radius:3px}
+.lab{font-size:12px;color:var(--mut);margin:6px 0 2px}
+#build{width:100%;height:350px;display:block;background:#0b1620;border-radius:8px}
+.blab{font-size:13px;color:var(--mut);min-height:20px;margin-top:4px}
+.note{font-size:13px;color:var(--mut);padding:0 max(16px,2vw) 16px}
+@media(prefers-reduced-motion:reduce){.card.on .wave b{animation:none;height:14px}.row .b i,.heard span{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Generative aircraft trajectory prediction conditioned on ATC advisories<small>Several aircraft on one sector frequency, and a prediction for the aircraft each advisory addresses</small></h1>
+  <div class="tabs" id="tabs"></div>
+  <div class="ctl">
+    <button id="play" aria-label="Play or pause">Pause</button>
+    <button id="next">Next transmission</button>
+    <button id="restart">Restart</button>
+    <select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option></select>
+  </div>
+</header>
+<main>
+  <section class="scopewrap">
+    <canvas id="scope" aria-label="Radar scope with aircraft, predicted trajectories and probability regions"></canvas>
+    <div class="bar"><div class="track" id="trk"><input id="time" type="range" min="0" max="1" step="0.1" aria-label="Scene time"></div><div class="clock" id="clock">+0 s</div>
+      <button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit">Fit</button></div>
+    <div class="hint" id="hint">Pause to explore: scroll or use + and − to zoom, drag to pan, double-click to fit, click an interpretation to isolate its trajectories.</div>
+    <div class="legend">
+      <span><i style="background:linear-gradient(90deg,#2ec4b0 0 33%,#e86a8a 33% 66%,#e0b54a 66%)"></i>predicted trajectories, one colour per semantic interpretation</span>
+      <span><i class="dots"></i>past positions, every 4 s over the last 32 s</span>
+      <span><i style="background:rgba(188,215,255,.18);outline:1px solid rgba(188,215,255,.7)"></i>where the aircraft should be 20, 40 and 60 s after the advisory: outlined area 90 % likely, dark core 50 % likely</span>
+      <span><i style="background:#fff;height:2px"></i>true flown trajectory</span>
+    </div>
+  </section>
+  <aside>
+    <div class="card" id="c-radio">
+      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M8 7v6M16 7v6M4 10v2M20 10v2"/></svg>Live ATC audio feed</h2>
+      <p class="sub">The model is connected to the sector ATC live audio feeds.</p>
+      <div class="wave" id="wave"></div>
+    </div>
+    <div class="card" id="c-asr">
+      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8M8 14h5"/></svg>Speech recognition</h2>
+      <p class="sub">The live ATC audio advisory is transcribed as follows, with uncertainty in highlighted words.</p>
+      <div class="heard" id="heard"></div>
+      <div class="said" id="said"></div>
+    </div>
+    <div class="card" id="c-sbm">
+      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>Semantic belief model</h2>
+      <p class="sub">Who the advisory is for, and what it instructs.</p>
+      <div class="lab">Recipient probability</div>
+      <div class="rows" id="who"></div>
+      <div class="lab" id="what-lab">Semantic interpretations, out of 12 sampled</div>
+      <div class="rows" id="what"></div>
+    </div>
+    <div class="card" id="c-ctp">
+      <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20C8 12 12 9 20 4M4 20c6-3 10-4 16-4"/></svg>Trajectory model</h2>
+      <p class="sub">Each predicted future trajectory starts from the current motion, then adds learned motion components via flow matching.</p>
+      <canvas id="build" aria-label="Noise flowing to motion coefficients, then motion components combining into predicted trajectories"></canvas>
+      <div class="blab" id="blab"></div>
+    </div>
+  </aside>
+</main>
+<p class="note">Scenes are synthetic test cases built from recorded flights and generated advisories, chosen to show misheard and lost callsigns. Predictions were computed in advance with the models evaluated in the paper. <a href="classic/" style="color:#8cc4f0">Previous demo, with the models of the first arXiv version</a>.</p>
+<script src="ops_data.js"></script>
+<script>
+{
+const D = window.OPS, $ = (i) => document.getElementById(i);
+const COL = ["#2ec4b0", "#e86a8a", "#e0b54a", "#a98be6", "#e8925a"];
+const LEADS = [10, 20, 30];          // indices of +20, +40, +60 s in the 2 s tracks
+const PHASES = [2.0, 2.2, 2.4, 6.0, 1.2];   // radio, recognition, belief, trajectory model, regions (s)
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const NM = 1.852;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const S = {sc: 0, t: 0, play: true, speed: 2, last: 0, pipe: null, seen: new Set(), shown: []};
+
+// ---------------------------------------------------------------- geometry
+function acPos(a, u) {
+  const h = a.hist;
+  if (u <= 0) {
+    const x = (u + 30) / 2, j = Math.max(0, Math.min(h.length - 2, Math.floor(x))), f = Math.max(0, Math.min(1, x - j));
+    return [h[j][0] + f * (h[j + 1][0] - h[j][0]), h[j][1] + f * (h[j + 1][1] - h[j][1]), h[j][2] + f * (h[j + 1][2] - h[j][2])];
+  }
+  const p0 = h[h.length - 1], fl = a.flown, x = Math.min(u, 60) / 2, j = Math.min(fl.length - 2, Math.floor(x)), f = Math.min(1, x - j);
+  const q = [0, 1, 2].map((k) => fl[j][k] + f * (fl[j + 1][k] - fl[j][k]));
+  return [p0[0] + q[0] / 1000, p0[1] + q[1] / 1000, p0[2] + q[2] * 3.28084];
+}
+const origin = (a) => a.hist[a.hist.length - 1];
+const byCs = (sc, cs) => sc.aircraft.find((a) => a.cs === cs);
+
+function kde(pts) {
+  const n = pts.length, mx = pts.reduce((s, p) => s + p[0], 0) / n, my = pts.reduce((s, p) => s + p[1], 0) / n;
+  const v = pts.reduce((s, p) => s + (p[0] - mx) ** 2 + (p[1] - my) ** 2, 0) / (2 * n);
+  const h = Math.max(0.15, 1.06 * Math.sqrt(v) * n ** -0.2);
+  const f = (x, y) => pts.reduce((s, p) => s + Math.exp(-((x - p[0]) ** 2 + (y - p[1]) ** 2) / (2 * h * h)), 0);
+  const at = pts.map((p) => f(p[0], p[1])).sort((a, b) => a - b);
+  const t90 = at[Math.floor(0.1 * n)], t50 = at[Math.floor(0.5 * n)];
+  const x0 = Math.min(...pts.map((p) => p[0])) - 3 * h, x1 = Math.max(...pts.map((p) => p[0])) + 3 * h;
+  const y0 = Math.min(...pts.map((p) => p[1])) - 3 * h, y1 = Math.max(...pts.map((p) => p[1])) + 3 * h;
+  const render = (N) => {
+    const M = Math.round(N * (y1 - y0) / (x1 - x0)) || N, cv = document.createElement("canvas"); cv.width = N; cv.height = M;
+    const g = cv.getContext("2d"), img = g.createImageData(N, M), L = new Uint8Array(N * M);
+    for (let r = 0; r < M; r++) for (let c = 0; c < N; c++) {
+      const d = f(x0 + (c + 0.5) / N * (x1 - x0), y1 - (r + 0.5) / M * (y1 - y0));
+      L[r * N + c] = d >= t50 ? 2 : d >= t90 ? 1 : 0;
+    }
+    const lw = Math.max(1, Math.round(N / 160));
+    for (let r = 0; r < M; r++) for (let c = 0; c < N; c++) {
+      const k = r * N + c, l = L[k];
+      let edge = false;
+      if (l) for (let d = 1; d <= lw && !edge; d++) edge = c < d || r < d || c >= N - d || r >= M - d || L[k + d] !== l || L[k - d] !== l || L[k + d * N] !== l || L[k - d * N] !== l;
+      img.data.set([188, 215, 255, edge ? (l === 1 ? 190 : 120) : l === 2 ? 105 : l === 1 ? 40 : 0], k * 4);
+    }
+    g.putImageData(img, 0, 0);
+    return cv;
+  };
+  const reg = {box: [x0, x1, y0, y1], n: 0, cv: null};
+  // redraw at about two screen pixels per cell, so the outline stays smooth when zoomed in
+  reg.image = (k) => {
+    const N = Math.max(80, Math.min(520, Math.round((x1 - x0) * k / 2)));
+    if (!reg.cv || Math.abs(N - reg.n) / reg.n > 0.25) { reg.n = N; reg.cv = render(N); }
+    return reg.cv;
+  };
+  const top = pts.reduce((b, q) => (f(q[0], q[1]) > b[2] ? [q[0], q[1], f(q[0], q[1])] : b), [0, 0, -1]);
+  reg.inside = (x, y) => f(x, y) >= t90; reg.peak = top;
+  return reg;
+}
+
+// ---------------------------------------------------------------- scene setup
+function prepare(sc) {
+  if (sc.ready) return;
+  const ts = sc.transmissions.filter((t) => t.featured).map((t) => t.t);
+  sc.tmin = Math.min(...ts) - 14; sc.tmax = Math.max(...ts) + 62;
+  for (const tx of sc.transmissions) if (tx.featured) {
+    const r = tx.result, a = byCs(sc, r.aircraft), p0 = origin(a);
+    r.t0 = a.t;
+    r.fans = [{cs: r.aircraft, p: r.recipients[0].p, readings: r.readings, tracks: r.tracks, group: r.group, main: true}].concat(r.candidates.map((c) => ({...c, main: false})));
+    r.regions = LEADS.map((i) => kde(r.tracks.map((t) => [p0[0] + t[i][0] / 1000, p0[1] + t[i][1] / 1000])));
+    const zx = [p0[0]], zy = [p0[1]];
+    for (const t of r.tracks.concat([a.flown])) for (const q of t) { zx.push(p0[0] + q[0] / 1000); zy.push(p0[1] + q[1] / 1000); }
+    for (const c of r.candidates) { const o = origin(byCs(sc, c.cs)); zx.push(o[0]); zy.push(o[1]); }
+    r.zoom = [Math.min(...zx), Math.max(...zx), Math.min(...zy), Math.max(...zy)];
+  }
+  const xs = [], ys = [];
+  for (const a of sc.aircraft) {
+    const p0 = origin(a);
+    for (const p of a.hist) { xs.push(p[0]); ys.push(p[1]); }
+    for (const p of a.flown) { xs.push(p0[0] + p[0] / 1000); ys.push(p0[1] + p[1] / 1000); }
+  }
+  for (const tx of sc.transmissions) if (tx.featured) {
+    const p0 = origin(byCs(sc, tx.result.aircraft));
+    for (const t of tx.result.tracks) for (const p of t) { xs.push(p0[0] + p[0] / 1000); ys.push(p0[1] + p[1] / 1000); }
+  }
+  sc.view = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  sc.ready = true;
+}
+
+function load(i) {
+  S.sc = i; const sc = D[i]; prepare(sc);
+  S.t = sc.tmin; S.pipe = null; S.cam = null; S.manual = false; S.focus = null; S.seen = new Set(); S.shown = [];
+  $("time").min = sc.tmin; $("time").max = sc.tmax; $("time").value = S.t;
+  $("trk").querySelectorAll(".mk").forEach((m) => m.remove());
+  for (const tx of sc.transmissions) {
+    if (tx.t < sc.tmin || tx.t > sc.tmax) continue;
+    const m = document.createElement("div"); m.className = "mk" + (tx.featured ? " f" : "");
+    m.style.left = `calc(${(tx.t - sc.tmin) / (sc.tmax - sc.tmin) * 100}% - 2px)`; $("trk").appendChild(m);
+  }
+  document.querySelectorAll("#tabs button").forEach((b, k) => b.setAttribute("aria-pressed", k === i));
+  resetPanel(); setPlay(true);
+}
+
+// ---------------------------------------------------------------- side panel
+function resetPanel() {
+  for (const c of ["c-radio", "c-asr", "c-sbm", "c-ctp"]) $(c).className = "card";
+  $("heard").innerHTML = ""; $("said").textContent = ""; $("who").innerHTML = ""; $("what").innerHTML = ""; $("blab").textContent = "";
+  S.build = null;
+}
+
+function words(el, list, cls) {
+  el.innerHTML = list.map((w, k) => `<span class="${cls ? cls(w) : ""}" style="transition-delay:${reduce ? 0 : k * 0.11}s">${esc(w.w ?? w)}</span>`).join(" ");
+  requestAnimationFrame(() => requestAnimationFrame(() => el.querySelectorAll("span").forEach((s) => s.classList.add("v"))));
+}
+
+function rows(el, items, pick) {
+  el.innerHTML = items.map((it, k) => `<div class="row${pick ? " pick" : ""}" data-g="${k}"${pick ? ' tabindex="0" role="button"' : ""}><span class="n">${it.sw ? `<i class="sw" style="background:${it.sw}"></i>` : ""}${esc(it.name)}</span>`
+    + `<span class="b"><i style="background:${it.sw || "#8cc4f0"};transition-delay:${reduce ? 0 : k * 0.15}s"></i></span><span class="v">${esc(it.val)}</span></div>`).join("");
+  requestAnimationFrame(() => requestAnimationFrame(() => el.querySelectorAll(".b i").forEach((b, k) => { b.style.width = `${Math.max(2, items[k].w * 100)}%`; })));
+}
+
+function stage(tx, k) {
+  const r = tx.result, ids = ["c-radio", "c-asr", "c-sbm", "c-ctp"];
+  ids.forEach((c, j) => { $(c).className = "card" + (j === k ? " on" : j < k ? " done" : ""); });
+  if (k === 0) { $("said").textContent = ""; $("heard").innerHTML = ""; $("who").innerHTML = ""; $("what").innerHTML = ""; $("blab").textContent = ""; S.build = null; }
+  if (k === 1) { words($("heard"), tx.words, (w) => (w.c < 0.8 ? "low" : "")); $("said").innerHTML = `said: <b>${esc(tx.said)}</b>`; }
+  if (k === 2) {
+    const rec = r.recipients.filter((x) => x.p >= 0.01).slice(0, 4);
+    rows($("who"), rec.map((x) => ({name: x.cs, val: `${Math.round(x.p * 100)} %`, w: x.p})));
+    $("what-lab").textContent = `Semantic interpretations for ${r.aircraft}, out of 12 sampled`;
+    rows($("what"), r.readings.map((x, j) => ({name: x.text, val: `${x.n}/12`, w: x.n / 12, sw: COL[j]})), true); S.focus = null;
+  }
+  if (k === 3) S.build = {tx, t0: performance.now()};
+}
+
+// ---------------------------------------------------------------- component build panel
+function decode(z, center, upto) {
+  /* 18 standardized coefficients -> positions (along, right, up) every 2 s, in metres.
+     upto: null for the full sum; otherwise only the mean shape (if upto >= 1) and the first upto - 1
+     components of the given order are added to the current motion. */
+  const Bz = window.BASIS, comps = Bz.comps, out = [[0, 0, 0]];
+  const use = new Array(18).fill(upto == null);
+  if (upto != null) for (let q = 0; q < upto - 1 && q < 18; q++) use[S.order[q]] = true;
+  const withMean = upto == null || upto >= 1;
+  let pa = 0, pr = 0, pz = 0;
+  for (let t = 0; t < 60; t++) {
+    const v = [0, 1, 2].map((a) => {
+      let r = withMean ? Bz.mean[t][a] : 0, j = a === 0 ? 0 : a === 1 ? comps[0].length : comps[0].length + comps[1].length;
+      comps[a].forEach((cp, k) => { if (use[j + k]) r += z[j + k] * Bz.cstd[j + k] * cp[t]; });
+      return r * Bz.scale[t][a] + center[a];
+    });
+    pa += v[0]; pr += v[1]; pz += v[2];
+    if (t % 2 === 1) out.push([pa, pr, pz]);
+  }
+  return out;
+}
+
+function noise(seed) {
+  /* fixed standard-normal draws, so the animation is the same each time */
+  let x = seed * 9301 + 49297; const rnd = () => ((x = (x * 9301 + 49297) % 233280) / 233280);
+  return Array.from({length: 18}, () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd()));
+}
+
+function drawBuild(now) {
+  const cv = $("build"), w = cv.clientWidth, h = cv.clientHeight, dpr = devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  if (!S.build) return;
+  const r = S.build.tx.result, Z = r.coef, Bz = window.BASIS, nA = Bz.comps[0].length, nR = Bz.comps[1].length;
+  if (!r.z0) {
+    r.z0 = Z.map((_, j) => noise(j + 3));
+    // order in which components are added: by their size in the most probable interpretation
+    const size = Z[0].map((z, k) => { const a = k < nA ? 0 : k < nA + nR ? 1 : 2, kk = k - (a === 0 ? 0 : a === 1 ? nA : nA + nR);
+      return Math.abs(z * Bz.cstd[k]) * Bz.comps[a][kk].reduce((s, c, t) => s + Math.abs(c * Bz.scale[t][a]), 0); });
+    r.order = size.map((v, k) => [v, k]).sort((a, b) => b[0] - a[0]).map((x) => x[1]);
+    r.final = Z.map((z) => decode(z, r.center, null));
+  }
+  S.order = r.order;
+  const e = reduce ? 99 : (now - S.build.t0) / 1000, T = PHASES[3];
+  const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+  const tau = ease((e - 0.6) / 2.4), m = Math.max(0, Math.min(20, Math.floor((e - 3.3) / 2.0 * 20)));
+  const combining = e >= 3.3 && e < 5.3, done = e >= T - 0.6;
+  // coefficient bars (top strip)
+  const top = 74, slot = (w - 20) / 18, mid = top / 2 + 2;
+  g.strokeStyle = "#22384a"; g.beginPath(); g.moveTo(10, mid); g.lineTo(w - 10, mid); g.stroke();
+  const added = new Set(r.order.slice(0, Math.max(0, m - 1)));
+  Z.forEach((z1, j) => {
+    const bw = Math.max(2, (slot - 4) / Z.length);
+    for (let k = 0; k < 18; k++) {
+      const v = (1 - tau) * r.z0[j][k] + tau * z1[k], hgt = Math.max(-3, Math.min(3, v)) / 3 * (top / 2 - 6);
+      g.globalAlpha = combining && !added.has(k) ? 0.25 : 1;
+      g.fillStyle = COL[j]; g.fillRect(10 + k * slot + 2 + j * bw, mid - Math.max(hgt, 0), bw - 1, Math.abs(hgt));
+    }
+  });
+  g.globalAlpha = 1; g.font = "11px 'IBM Plex Sans', sans-serif"; g.textAlign = "center";
+  [["along-track", "speed", 0, nA], ["cross-track", "turns", nA, nR], ["vertical", "climb, descent", nA + nR, 18 - nA - nR]].forEach(([t, u, a, n]) => {
+    if (a) { g.strokeStyle = "#3a5468"; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(10 + a * slot, 4); g.lineTo(10 + a * slot, top + 20); g.stroke(); g.setLineDash([]); }
+    g.fillStyle = "#9fb2c2"; g.fillText(`${t} (${n})`, 10 + (a + n / 2) * slot, top + 8);
+    g.fillStyle = "#6f8598"; g.fillText(u, 10 + (a + n / 2) * slot, top + 21);
+  });
+  g.textAlign = "start";
+  // the component shape being added (its velocity profile over 60 s)
+  if (combining && m >= 2) {
+    const k = r.order[m - 2], a = k < nA ? 0 : k < nA + nR ? 1 : 2, kk = k - (a === 0 ? 0 : a === 1 ? nA : nA + nR), cp = Bz.comps[a][kk];
+    const bx = w - 92, by = 4, bwid = 82, bh = 30, mx = Math.max(...cp.map(Math.abs));
+    g.strokeStyle = "#dce6ee"; g.lineWidth = 1.5; g.beginPath();
+    cp.forEach((c, t) => { const x = bx + t / 59 * bwid, y = by + bh / 2 - c / mx * bh / 2; t ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke();
+    g.strokeStyle = "#ffd27a"; g.strokeRect(10 + k * slot + 1, 6, slot - 2, top - 8);
+  }
+  // plan view (bottom), along-track up
+  const strip = 78, y0 = top + 28, ph = h - y0 - strip - 14, base = y0 + ph;
+  const all = r.final.flat(), ax = Math.max(...all.map((p) => Math.abs(p[1])), 700), ay = Math.max(...all.map((p) => p[0]), 1000);
+  const sx = Math.min((w - 30) / (2 * ax), (ph - 10) / ay), X = (p) => w / 2 + p[1] * sx, Y = (p) => base - p[0] * sx;
+  const curves = Z.map((z1, j) => (e < 3.3 ? decode(z1.map((v, k) => (1 - tau) * r.z0[j][k] + tau * v), r.center, null) : combining ? decode(z1, r.center, m) : r.final[j]));
+  g.save(); g.beginPath(); g.rect(0, y0, w, ph + 4); g.clip();
+  g.strokeStyle = "#22384a"; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(w / 2, base); g.lineTo(w / 2, y0); g.stroke(); g.setLineDash([]);
+  curves.forEach((pts, j) => { g.strokeStyle = COL[j]; g.lineWidth = 2.4; g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(X(p), Y(p)) : g.moveTo(X(p), Y(p)))); g.stroke(); });
+  g.restore();
+  g.fillStyle = "#dce6ee"; g.beginPath(); g.arc(w / 2, base, 4, 0, 7); g.fill();
+  g.fillStyle = "#6f8598"; g.font = "11px 'IBM Plex Sans', sans-serif"; g.fillText("flight path, seen from above", 12, y0 + 10);
+  // altitude strip: altitude change (ft) over the next 60 s
+  const s0 = base + 14, sh = strip - 16, L = 44, Rr = w - 12, FT = 3.28084;
+  const zs = r.final.flat().map((p) => p[2] * FT);
+  let zlo = Math.min(0, ...zs), zhi = Math.max(0, ...zs);
+  if (zhi - zlo < 600) { const c = (zhi + zlo) / 2; zlo = Math.min(0, c - 300); zhi = Math.max(0, c + 300); }
+  const padz = 0.12 * (zhi - zlo); zlo -= padz; zhi += padz;
+  const tx = (i) => L + i / 30 * (Rr - L), zy = (z) => s0 + 3 + (zhi - z) / (zhi - zlo) * (sh - 6);
+  g.fillStyle = "#0e1c28"; g.fillRect(L, s0, Rr - L, sh);
+  g.strokeStyle = "#2b4356"; g.beginPath(); g.moveTo(L, zy(0)); g.lineTo(Rr, zy(0)); g.stroke();
+  g.save(); g.beginPath(); g.rect(L, s0, Rr - L, sh); g.clip();
+  curves.forEach((pts, j) => { g.strokeStyle = COL[j]; g.lineWidth = 2; g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(tx(i), zy(p[2] * FT)) : g.moveTo(tx(i), zy(p[2] * FT)))); g.stroke(); });
+  g.restore();
+  const step = (v) => (Math.abs(v) >= 2000 ? 1000 : Math.abs(v) >= 500 ? 500 : 100), tick = (v) => Math.trunc(v / step(v)) * step(v);
+  g.fillStyle = "#6f8598"; g.textAlign = "right"; g.fillText("0", L - 4, zy(0) + 4);
+  for (const v of [tick(zhi / 1.12), tick(zlo / 1.12)]) if (Math.abs(zy(v) - zy(0)) > 12) g.fillText(`${v > 0 ? "+" : "−"}${Math.abs(v).toLocaleString("en-US")}`, L - 4, zy(v) + 4);
+  g.textAlign = "start"; g.fillText("altitude change (ft) over the next 60 s", L + 4, s0 + 11);
+  g.textAlign = "right"; g.fillText("60 s", Rr, s0 + sh + 12); g.textAlign = "start";
+  $("blab").textContent = e < 0.6 ? "Start from noise in the space of 18 motion coefficients"
+    : e < 3.3 ? `Flow matching moves the noise to motion coefficients (τ = ${tau.toFixed(2)})`
+    : combining ? (m < 2 ? "Current motion, then the average shape" : `Adding motion component shapes: ${m - 1} of 18`)
+    : "Trajectories are sampled per semantic interpretation of the transcribed ATC advisory.";
+}
+
+// ---------------------------------------------------------------- scope
+function drawScope() {
+  const cv = $("scope"), w = cv.clientWidth, h = cv.clientHeight, dpr = devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#0a141c"; g.fillRect(0, 0, w, h);
+  const sc = D[S.sc], pad = 46, cur = S.shown[S.shown.length - 1];
+  const focus = cur && S.t - cur.result.t0 < 62 && (!S.pipe || S.pipe.k >= 2) ? cur.result.zoom : sc.view;
+  const fit = (b) => [(b[0] + b[1]) / 2, (b[2] + b[3]) / 2, Math.min((w - 2 * pad) / Math.max(b[1] - b[0], 4), (h - 2 * pad) / Math.max(b[3] - b[2], 3))];
+  const tgt = fit(focus), base = fit(sc.view)[2]; tgt[2] = Math.min(tgt[2], 2.4 * base);   // keep the sector in view
+  if (!S.cam || S.cam.sc !== S.sc) S.cam = {sc: S.sc, v: fit(sc.view)};
+  const e = reduce ? 1 : 0.06; if (!S.manual) S.cam.v = S.cam.v.map((v, i) => (i === 2 ? Math.exp(Math.log(v) + e * (Math.log(tgt[2]) - Math.log(v))) : v + e * (tgt[i] - v)));
+  const [cx, cy, k] = S.cam.v;
+  const X = (x) => w / 2 + (x - cx) * k, Y = (y) => h / 2 - (y - cy) * k;
+  S.view = {w, h};
+  // range rings every 5 NM and compass ticks
+  g.strokeStyle = "#1d3242"; g.lineWidth = 1; g.fillStyle = "#4f6a80"; g.font = "11px 'IBM Plex Mono', monospace";
+  const R = Math.hypot(w, h) / k / 2;
+  for (let r = 5 * NM; r < R; r += 5 * NM) { g.beginPath(); g.arc(X(cx), Y(cy), r * k, 0, 7); g.stroke(); g.fillText(`${Math.round(r / NM)} NM`, X(cx) + 4, Y(cy) - r * k - 3); }
+  for (let d = 0; d < 360; d += 10) {
+    const a = d * Math.PI / 180, r0 = Math.min(w, h) / 2 - 14, l = d % 30 ? 5 : 10;
+    g.beginPath(); g.moveTo(w / 2 + Math.sin(a) * r0, h / 2 - Math.cos(a) * r0); g.lineTo(w / 2 + Math.sin(a) * (r0 - l), h / 2 - Math.cos(a) * (r0 - l)); g.stroke();
+  }
+  // predictions
+  for (const tx of S.shown.slice(-1)) {
+    const r = tx.result, age = S.t - r.t0, alpha = S.pipe && S.pipe.tx === tx ? S.pipe.fan : 1;
+    if (age > 62 || alpha <= 0) continue;
+    for (const fan of r.fans) {
+      const a = byCs(sc, fan.cs), p0 = origin(a), op = fan.main ? 0.42 : 0.42 * Math.min(1, fan.p / r.recipients[0].p);
+      fan.tracks.forEach((t, j) => {
+        const off = fan.main && S.focus != null && fan.group[j] !== S.focus;
+        g.strokeStyle = COL[fan.group[j]]; g.globalAlpha = op * alpha * (off ? 0.12 : S.focus != null && fan.main ? 1.6 : 1); g.lineWidth = off ? 1 : 1.3; g.beginPath();
+        t.forEach((p, i) => (i ? g.lineTo(X(p0[0] + p[0] / 1000), Y(p0[1] + p[1] / 1000)) : g.moveTo(X(p0[0]), Y(p0[1]))));
+        g.stroke();
+      });
+    }
+    const ra = S.pipe && S.pipe.tx === tx ? S.pipe.reg : 1;
+    g.globalAlpha = ra;
+    g.imageSmoothingQuality = "high";
+    r.regions.forEach((reg, q) => {
+      const [a0, a1, b0, b1] = reg.box; g.drawImage(reg.image(k), X(a0), Y(b1), (a1 - a0) * k, (b1 - b0) * k);
+      if (ra >= 1) { g.fillStyle = "#bcd7ff"; g.font = "600 12px 'IBM Plex Sans', sans-serif"; g.fillText(`+${LEADS[q] * 2} s`, X(reg.peak[0]) + 6, Y(reg.peak[1]) - 6); }
+    });
+    g.globalAlpha = 1;
+    // flown path of the addressed aircraft since the transmission, and region checks
+    const a = byCs(sc, r.aircraft), p0 = origin(a), n = Math.max(0, Math.min(30, Math.floor(age / 2)));
+    if (age > 0 && ra >= 1) {
+      g.strokeStyle = "#ffffff"; g.lineWidth = 2.2; g.beginPath(); g.moveTo(X(p0[0]), Y(p0[1]));
+      for (let i = 1; i <= n; i++) g.lineTo(X(p0[0] + a.flown[i][0] / 1000), Y(p0[1] + a.flown[i][1] / 1000));
+      const q = acPos(a, Math.min(age, 60)); g.lineTo(X(q[0]), Y(q[1])); g.stroke();
+      LEADS.forEach((li, j) => {
+        if (age < li * 2) return;
+        const f = a.flown[li], px = p0[0] + f[0] / 1000, py = p0[1] + f[1] / 1000, ok = r.regions[j].inside(px, py);
+        g.fillStyle = ok ? "#9fe8c0" : "#ff9a8a"; g.font = "600 12px 'IBM Plex Sans', sans-serif";
+        g.fillText(`+${li * 2} s ${ok ? "inside" : "outside"} 90 %`, X(px) + 8, Y(py) + 4);
+      });
+    }
+  }
+  // aircraft: history dots, target, leader line, data block
+  const act = S.pipe ? S.pipe.tx.result : null;
+  for (const a of sc.aircraft) {
+    const u = S.t - a.t, p = acPos(a, u);
+    for (let s = 1; s <= 8; s++) { const q = acPos(a, u - 4 * s); g.fillStyle = `rgba(143,191,224,${0.85 - s * 0.08})`; g.beginPath(); g.arc(X(q[0]), Y(q[1]), 2.2, 0, 7); g.fill(); }
+    const cand = act && act.recipients.find((x) => x.cs === a.cs && x.p >= 0.15) && S.pipe.k >= 2;
+    const hi = cand || (cur && cur.result.aircraft === a.cs && S.t - cur.result.t0 < 62);
+    g.fillStyle = hi ? "#ffffff" : "#9fe8c0"; g.beginPath(); g.arc(X(p[0]), Y(p[1]), hi ? 4.5 : 3.5, 0, 7); g.fill();
+    if (cand) { g.strokeStyle = "#ffd27a"; g.lineWidth = 1.5; g.beginPath(); g.arc(X(p[0]), Y(p[1]), 12, 0, 7); g.stroke(); }
+    const lx = X(p[0]) + 18, ly = Y(p[1]) - 22;
+    g.strokeStyle = hi ? "#ffffff" : "#6fbf95"; g.lineWidth = 1; g.beginPath(); g.moveTo(X(p[0]) + 5, Y(p[1]) - 5); g.lineTo(lx - 2, ly + 6); g.stroke();
+    g.fillStyle = hi ? "#ffffff" : "#9fe8c0"; g.font = `${hi ? 600 : 400} 12px 'IBM Plex Mono', monospace`;
+    g.fillText(a.cs, lx, ly);
+    const gs = Math.round(a.gs / 10), alt = String(Math.max(0, Math.round(p[2] / 100))).padStart(3, "0");
+    g.fillText(`${alt} ${gs}`, lx, ly + 14);
+    if (cand) { const pp = act.recipients.find((x) => x.cs === a.cs).p; g.fillStyle = "#ffd27a"; g.fillText(`${Math.round(pp * 100)} %`, lx, ly + 28); }
+  }
+}
+
+// ---------------------------------------------------------------- loop
+function setPlay(on) { S.play = on; $("play").textContent = on ? "Pause" : "Play"; if (on) S.manual = false; }
+
+function tick(now) {
+  const dt = Math.min(0.1, (now - (S.last || now)) / 1000); S.last = now;
+  const sc = D[S.sc];
+  if (S.pipe) {
+    const p = S.pipe, e = reduce ? 99 : (now - p.t0) / 1000;
+    let k = 0, acc = 0; while (k < PHASES.length && e >= acc + PHASES[k]) { acc += PHASES[k]; k++; }
+    for (let j = p.k + 1; j <= Math.min(k, 3); j++) stage(p.tx, j);   // also fills the steps that "Next transmission" skips
+    p.k = k;
+    const ctpEnd = PHASES[0] + PHASES[1] + PHASES[2] + PHASES[3];
+    p.fan = Math.max(0, Math.min(1, (e - (ctpEnd - 1.2)) / 1.2));
+    p.reg = Math.max(0, Math.min(1, (e - ctpEnd) / PHASES[4]));
+    if (k >= PHASES.length) { $("c-ctp").className = "card done"; S.build = {tx: p.tx, t0: -1e9}; S.pipe = null; }
+  } else if (S.play) {
+    const t1 = Math.min(sc.tmax, S.t + dt * S.speed);
+    const tx = sc.transmissions.find((x) => x.featured && !S.seen.has(x) && x.t > S.t - 1e-6 && x.t <= t1);
+    if (tx) {
+      S.t = tx.t; S.seen.add(tx); S.shown.push(tx);
+      S.pipe = {tx, t0: now, k: -1, fan: 0, reg: 0};
+    } else {
+      S.t = t1;
+      if (S.t >= sc.tmax) setPlay(false);
+    }
+    $("time").value = S.t;
+  }
+  $("clock").textContent = `${S.t >= 0 ? "+" : ""}${S.t.toFixed(0)} s`;
+  drawScope(); drawBuild(now);
+  requestAnimationFrame(tick);
+}
+
+// ---------------------------------------------------------------- controls
+$("tabs").innerHTML = D.map((sc, i) => `<button data-i="${i}">${esc(sc.title)}</button>`).join("");
+$("tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) load(+b.dataset.i); });
+$("play").addEventListener("click", () => { if (D[S.sc].tmax <= S.t) load(S.sc); else setPlay(!S.play); });
+$("restart").addEventListener("click", () => load(S.sc));
+$("speed").addEventListener("change", (e) => { S.speed = +e.target.value; });
+$("next").addEventListener("click", () => {
+  const sc = D[S.sc]; if (S.pipe) { S.pipe.t0 -= 99e3; return; }
+  const tx = sc.transmissions.find((x) => x.featured && !S.seen.has(x));
+  if (tx) { S.t = Math.max(sc.tmin, tx.t - 0.5); setPlay(true); }
+});
+$("time").addEventListener("input", (e) => {
+  const sc = D[S.sc]; S.t = +e.target.value; S.pipe = null;
+  S.seen = new Set(sc.transmissions.filter((x) => x.featured && x.t < S.t)); S.shown = [...S.seen];
+  const last = S.shown[S.shown.length - 1];
+  if (last) { for (let k = 0; k < 4; k++) stage(last, k); $("c-ctp").className = "card done"; S.build = {tx: last, t0: -1e9}; } else resetPanel();
+});
+// explore when paused: zoom about a point, pan, isolate an interpretation
+function zoomAt(f, px, py) {
+  if (!S.cam) return;
+  setPlay(false); S.manual = true;
+  const [cx, cy, k] = S.cam.v, {w, h} = S.view, wx = cx + (px - w / 2) / k, wy = cy - (py - h / 2) / k, k2 = Math.max(2, Math.min(400, k * f));
+  S.cam.v = [wx - (px - w / 2) / k2, wy + (py - h / 2) / k2, k2];
+}
+const embedded = window.parent !== window;
+$("scope").addEventListener("wheel", (e) => { if (embedded && !e.ctrlKey && !e.metaKey) return; e.preventDefault(); const b = $("scope").getBoundingClientRect(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - b.left, e.clientY - b.top); }, {passive: false});
+$("zin").addEventListener("click", () => zoomAt(1.4, S.view.w / 2, S.view.h / 2));
+$("zout").addEventListener("click", () => zoomAt(1 / 1.4, S.view.w / 2, S.view.h / 2));
+$("zfit").addEventListener("click", () => { S.manual = false; });
+$("scope").addEventListener("dblclick", () => { S.manual = false; });
+if (embedded) {
+  $("hint").textContent = "Pause to explore: Ctrl or ⌘ + scroll (or + and −) to zoom, drag to pan, double-click to fit, click an interpretation to isolate its trajectories.";
+  // the embedding page sizes its frame to this page's height
+  const post = () => parent.postMessage({type: "atc-demo-height", height: Math.ceil(document.documentElement.scrollHeight)}, "*");
+  const sizeWatch = new ResizeObserver(post); sizeWatch.observe(document.body); addEventListener("load", post);
+}
+let drag = null;
+$("scope").addEventListener("pointerdown", (e) => { drag = [e.clientX, e.clientY]; $("scope").setPointerCapture(e.pointerId); $("scope").classList.add("drag"); });
+$("scope").addEventListener("pointermove", (e) => {
+  if (!drag || !S.cam) return;
+  const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; if (Math.abs(dx) + Math.abs(dy) < 2) return;
+  setPlay(false); S.manual = true; drag = [e.clientX, e.clientY];
+  S.cam.v = [S.cam.v[0] - dx / S.cam.v[2], S.cam.v[1] + dy / S.cam.v[2], S.cam.v[2]];
+});
+addEventListener("pointerup", () => { drag = null; $("scope").classList.remove("drag"); });
+function pickRow(el) {
+  const g = +el.dataset.g; S.focus = S.focus === g ? null : g;
+  $("what").querySelectorAll(".row").forEach((r) => { r.classList.toggle("sel", S.focus === +r.dataset.g); r.classList.toggle("dim", S.focus != null && S.focus !== +r.dataset.g); });
+}
+$("what").addEventListener("click", (e) => { const r = e.target.closest(".row.pick"); if (r) pickRow(r); });
+$("what").addEventListener("keydown", (e) => { const r = e.target.closest(".row.pick"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pickRow(r); } });
+$("wave").innerHTML = Array.from({length: 28}, (_, i) => `<b style="animation-delay:${(i * 0.07) % 0.5}s"></b>`).join("");
+load(0);
+requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

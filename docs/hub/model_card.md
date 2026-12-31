@@ -61,8 +61,8 @@ Research on trajectory prediction under communication uncertainty. Not for opera
 ```bibtex
 @software{zongo2026atc,
   author  = {Zongo, Alex and Petit, Mathurin and Brusset, Louis and Kam, Jordan and
-             Torun, Emir and McNaughton, Nathan and Bayen, Alexandre and
-             Ghazanfari, Mahyar and Wei, Peng},
+             Torun, Emir and Ghazanfari, Mahyar and Yoon, Seokbin and
+             McNaughton, Nathan and Bayen, Alexandre and Wei, Peng},
   title   = {Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription},
   year    = {2026},
   note    = {Software; paper submitted to arXiv}

@@ -1,3 +1,5 @@
+> These are the results of the first arXiv version of the paper. The current results are in the [README](../../README.md) and the [paper](https://arxiv.org/abs/2612.19422).
+
 # v2 results
 
 All numbers come from `results/v2/` (re-created by the commands in [pipeline.md](pipeline.md)). Unless stated otherwise, scores are horizontal energy scores (ES) in metres over the 60 s horizon, lower is better.

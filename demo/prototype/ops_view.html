@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATC transcript to forecast</title>
+<meta name="claude:search" content="An animated radar-scope prototype for a research demo. Aircraft move on a dark sector display while a controller's radio advisory is transcribed, read by a model that identifies the addressed aircraft and its instruction, and turned into coloured trajectory forecasts with probability regions. Like an air traffic control radar screen with a model pipeline beside it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#05090d;--scope:#081117;--panel:#0d161d;--line:#1c2a35;--ink:#e6edf3;--ink2:#93a5b3;--mut:#5d6f7d;--sel:#f2c94c;--orange:#ff9f5a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow-x:clip}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px;padding:12px max(16px,2vw) 8px}
+h1{font-size:clamp(20px,2.2vw,28px);line-height:1.05;margin:0;font-weight:700}
+header p{margin:0;color:var(--ink2);font-size:13px}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,400px);gap:12px;padding:0 max(16px,2vw);min-height:0}
+#scopebox{position:relative;background:var(--scope);border:1px solid var(--line);border-radius:10px;overflow:hidden;min-height:360px}
+#scope{position:absolute;inset:0;width:100%;height:100%}
+#clock{position:absolute;left:14px;top:10px;font:500 14px "Roboto Mono",monospace;color:var(--ink2)}
+#banner{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#16212acc;border:1px solid var(--line);border-radius:6px;padding:4px 12px;font-size:13px;color:var(--ink);opacity:0;transition:opacity .4s;white-space:nowrap}
+#side{display:flex;flex-direction:column;gap:8px;min-height:0;overflow-y:auto;padding-bottom:4px}
+.st{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;opacity:.38;transition:opacity .4s,border-color .4s}
+.st.on{opacity:1;border-color:#2f4554}
+.st h2{margin:0 0 6px;font-size:14px;font-weight:600;display:flex;justify-content:space-between;gap:8px}
+.st h2 span{color:var(--mut);font-weight:500;font-size:12px}
+#wave{width:100%;height:34px;display:block}
+.said{font-size:14px;color:var(--ink);min-height:38px}
+.said em{font-style:normal;color:var(--ink2)}
+#words{display:flex;flex-wrap:wrap;gap:4px;min-height:28px}
+#words b{font-weight:500;font-size:13px;padding:2px 6px;border-radius:4px;background:#17232d;border-bottom:2px solid transparent;opacity:0;transition:opacity .25s}
+#words b.in{opacity:1}
+#words b.diff{border-bottom-color:var(--orange);color:#ffd2b0}
+.note{font-size:12.5px;color:var(--ink2);margin-top:6px;min-height:18px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 90px 44px;gap:8px;align-items:center;font-size:13px;margin:3px 0}
+.row i{display:block;height:8px;border-radius:4px;background:#1a2833;overflow:hidden}
+.row i u{display:block;height:100%;width:0;border-radius:4px;transition:width .8s ease}
+.row s{text-decoration:none;text-align:right;color:var(--ink2);font-variant-numeric:tabular-nums}
+.sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.sub{font-size:12px;color:var(--mut);margin:6px 0 2px}
+#ctp{width:100%;height:120px;display:block}
+footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px max(16px,2vw) 12px}
+button{font:500 14px Inter,sans-serif;color:var(--ink);background:#13202a;border:1px solid var(--line);border-radius:8px;min-height:40px;padding:0 14px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--sel);outline-offset:2px}
+button[aria-pressed=true]{background:#1f3443;border-color:#3d5a6e}
+#tl{position:relative;flex:1 1 260px;height:40px;cursor:pointer}
+#tl .bar{position:absolute;left:0;right:0;top:18px;height:4px;background:#1a2833;border-radius:2px}
+#tl .fill{position:absolute;left:0;top:18px;height:4px;background:#4b6b80;border-radius:2px}
+#tl .mk{position:absolute;top:11px;width:3px;height:18px;margin-left:-1px;background:var(--sel);border-radius:2px}
+#tl .mk.minor{background:#3a5060;height:10px;top:15px}
+.fine{font-size:12px;color:var(--mut)}
+@media(max-width:900px){body{display:block}main{grid-template-columns:1fr}#scopebox{height:62vh}#side{overflow:visible}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>From a radio advisory to a trajectory forecast</h1>
+  <p>Synthetic sector built from recorded flights · probabilities from the trained models</p>
+</header>
+<main>
+  <div id="scopebox"><canvas id="scope"></canvas><div id="clock"></div><div id="banner"></div></div>
+  <aside id="side">
+    <section class="st" id="s1"><h2>Shared radio frequency <span>controller</span></h2>
+      <canvas id="wave"></canvas><div class="said" id="said"><em>Listening…</em></div></section>
+    <section class="st" id="s2"><h2>Speech recognition <span>transcript and word confidence</span></h2>
+      <div id="words"></div><div class="note" id="asrnote"></div></section>
+    <section class="st" id="s3"><h2>Semantic belief model <span>reads the transcript</span></h2>
+      <div class="sub">Who is it for?</div><div id="who"></div>
+      <div class="sub">What was instructed? <span id="draws"></span></div><div id="what"></div>
+      <div class="note" id="sbmnote"></div></section>
+    <section class="st" id="s4"><h2>Trajectory model <span>one forecast per reading</span></h2>
+      <canvas id="ctp"></canvas><div class="note" id="ctpnote"></div></section>
+  </aside>
+</main>
+<footer>
+  <span id="scenes"></span>
+  <button id="play" aria-pressed="false">Pause</button>
+  <button id="again">Restart</button>
+  <button id="speed">Speed 1×</button>
+  <div id="tl" title="Jump to a moment"><div class="bar"></div><div class="fill" id="fill"></div></div>
+  <span class="fine">Yellow marks: transmissions the model is shown reading.</span>
+</footer>
+<script src="ops_data.js"></script>
+<script src="ops_view.js"></script>
+</body>
+</html>

@@ -2,15 +2,11 @@
 
 Predicting an aircraft's next 60 s of flight from its last 30 s of ADS-B history and an imperfect transcript of ATC radio communication, with a generative model trained with flow matching.
 
-**[Project page](https://alexzongo.com/publication/atc-trajectory-prediction)** · **[Interactive demo](https://alexzongo.com/demos/atc-traj/)** · Paper: arXiv preprint (link to follow)
+**[Project page](https://alexzongo.com/publication/atc-trajectory-prediction)** · **[Interactive demo](https://alexzongo.com/demos/atc-traj/)** · **[Paper](https://arxiv.org/abs/2612.19422)**
 
-![Three synthetic test transmissions on real ADS-B tracks: the transcript as heard, the most probable instruction representations, the 72 predicted trajectories against the ADS-B-only prediction, and the flown trajectory](docs/assets/demo.gif)
+![Prediction from an imperfect ATC transcript: candidate interpretations with their probabilities, and the trajectories predicted from the most probable one only and from sampled ones](docs/assets/overview.png)
 
-*Synthetic test transmissions with simulated recognition errors on recorded ADS-B tracks. Words are shaded by ASR confidence. Blue: SBM sampling + CTP, 12 sampled instruction representations × 6 trajectories. Gray: ADS-B only. Dashed: the flown trajectory.*
-
-![Live sector: five held-out flights on one day, transmissions arriving on the shared frequency, the recipient identified across the aircraft, and its predicted 50 % and 90 % regions at +20, +40 and +60 s](docs/assets/sector.gif)
-
-*Several aircraft on one frequency. Every transmission is heard by every aircraft; recipient identification across them picks the addressed aircraft, whose next 60 s are shown as the 50 % and 90 % regions at +20, +40 and +60 s, as in the [interactive demo](https://alexzongo.com/demos/atc-traj/).*
+*The callsign was not transcribed. The most probable interpretation, "for another aircraft", misses the turn, while sampled interpretations include it.*
 
 ## Why
 
@@ -53,57 +49,48 @@ history X  ─┬─────────────────────
 - The **conditional trajectory predictor** is a flow-matching model over 18 principal-component (PCA) coefficients of the future velocity. It represents the variation that remains once the instruction is fixed: response delay, maneuver rates, aircraft performance and operating conditions.
 - **SBM sampling + CTP** draws K representations from the belief and S trajectories under each. **SBM most probable + CTP** conditions all 72 trajectories on the single most probable representation, which isolates the effect of retaining semantic alternatives. With several aircraft on a frequency, recipient identification uses the fact that a transmission addresses at most one of them.
 
-### Synthetic test set
+### Results on synthetic ATC transcripts
 
-Recorded OpenSky ADS-B over the San Francisco Bay Area, with synthetic ATC transcripts constructed from each segment's maneuver and corrupted by a heuristic model of recognition errors. The corruption profile combines errors measured from an ATC-fine-tuned Whisper recognizer on one hour of ATCO2 recordings with assumptions for sparsely observed errors; word confidences are sampled from that recognizer's score distributions. 5,000 held-out trajectory segments, each with an own-aircraft motion instruction, an own-aircraft transmission without a motion instruction, and an other-aircraft transmission (15,000 transcripts). Horizontal energy score over 60 s in metres (lower is better); means over three training runs, ± standard deviation:
+Recorded OpenSky ADS-B over the San Francisco Bay Area, with ATC transcripts constructed from the recorded maneuvers and corrupted with recognition errors measured on three ATC-fine-tuned Whisper models. The test set has 7,289 transcripts, 1,705 of them maneuver instructions for the target aircraft. Horizontal energy score over 60 s in meters, lower is better, averaged over three sampling seeds (each model is trained once):
 
-| | own-aircraft maneuver instructions | all transmissions | ADE, maneuver (m) | 90 % coverage, maneuver |
-|---|---|---|---|---|
-| **SBM sampling + CTP (ours)** | **1,682 ± 5** | **2,701** | 238 | 0.86 |
-| SBM most probable + CTP | 1,727 ± 2 | 2,732 | 236 | 0.84 |
-| SBM sampling + mixture-density CTP | 1,672 ± 2 | 2,762 | 240 | 0.90 |
-| Transcript-conditioned flow (no SBM) | 2,187 | 2,751 | 303 | 0.85 |
-| ADS-B only | 3,202 | 2,988 | 435 | 0.85 |
-| *Semantic label + CTP (reference)* | *1,556 ± 2* | *2,615* | *215* | *0.85* |
-| *Semantic label + kinematic rule* | – | – | *399* | – |
+| | all ATC transcripts | maneuver instructions |
+|---|---|---|
+| ADS-B only | 2,537 | 5,861 |
+| Direct transcript, from scratch | 1,842 | 2,295 |
+| Direct transcript, SBM initialization | 1,744 | **1,820** |
+| Most probable interpretation + CTP | 1,740 | 1,959 |
+| **SBM sampling + CTP (ours)** | **1,688** | 1,894 |
+| *Semantic label + CTP (reference)* | *1,562* | *1,725* |
 
-- **Transcripts help:** SBM sampling + CTP retains 92 % of the improvement over ADS-B-only prediction that conditioning on the semantic label gives.
-- **Retaining semantic alternatives helps where the reading is wrong:** against SBM most probable + CTP, the paired difference is −46 m (±3 m across runs, 95 % interval [−66, −30] m). On the 16 % of maneuver instructions whose most probable representation is wrong, composition lowers the energy score from 2,520 m to 2,116 m; where it is right, the score rises by 1.3 %.
-- **The explicit representation beats direct transcript conditioning** in the tested configurations (2,187 m, or 2,108 m with the text encoder initialized from the SBM).
-- **Limits:** ADS-B-only prediction remains better on transmissions without a motion instruction for the aircraft and on other-aircraft transmissions. With 12 Euler steps the flow is slightly overconfident; 32 Heun steps on the same weights bring marginal coverage to 0.90.
+- **Transcripts help:** SBM sampling lowers the score by 33.5 % relative to ADS-B only, and by 67.7 % on maneuver instructions. The benefit grows with the lead time.
+- **Keeping alternatives helps when the SBM is uncertain:** by about 15 to 24 % when the most probable interpretation has a probability below 0.8, and by 27.6 % when it is wrong.
+- **The recipient matters:** 6.2 % of the instructions for another aircraft are wrongly assigned to the target aircraft, from 2.4 % when the callsign is transcribed correctly to 13.5 % when it is lost, and they cause most of the loss on such transcripts.
+- **Calibration:** 90 % prediction intervals contain 84.4 % of recorded positions with 12 Euler steps, and 89.0 % with 32 Heun steps.
 
-### Recorded controller speech
+### Results on recorded ATC transcripts
 
-A privately shared dataset of ATC speech recorded from LiveATC.net feeds at two airports, Airport A inside the trajectory-training region and Airport B outside it, paired with OpenSky ADS-B by callsign. Transcripts are machine outputs of two regional ATC-fine-tuned Whisper large-v3 recognizers, with no human labels, so scores are measured against the trajectory each aircraft then flew and combine semantic and motion errors. Word confidences are unavailable, so every token enters the SBM with confidence one, and 16 % of tokens fall outside the SBM's training vocabulary. No model was trained, tuned or selected on these data. Horizontal energy score in metres; means over three training runs (ADS-B only is one fixed model):
+9,010 transmissions from LiveATC.net feeds at two airports, transcribed automatically and paired with ADS-B. They have no verified semantic labels, so predictions are compared with the trajectory flown. Neither the SBM nor the CTP was trained on them. Change in horizontal energy score with SBM sampling + CTP relative to ADS-B only:
 
-| transmissions | n | ADS-B only | SBM most probable + CTP | **SBM sampling + CTP** | vertical ES (ft), ours (ADS-B only) |
-|---|---|---|---|---|---|
-| controller | 4,863 | 4,400 | 3,649 ± 15 | **3,452 ± 46** | 1,050 (1,006) |
-| · heading, altitude or speed | 1,851 | 5,064 | 3,582 ± 37 | **3,360 ± 26** | 1,001 (1,106) |
-| · handoff | 1,180 | 3,953 | 3,850 ± 58 | **3,738 ± 66** | 1,203 (1,109) |
-| · runway or ground | 351 | 2,342 | 1,948 ± 73 | **1,726 ± 52** | 593 (487) |
-| · other | 1,481 | 4,415 | 3,975 ± 92 | **3,747 ± 112** | 1,099 (922) |
-| · Airport A (inside the training region) | 2,353 | 3,667 | 3,426 ± 40 | **3,228 ± 42** | 1,023 (930) |
-| · Airport B (outside it) | 2,510 | 5,088 | 3,858 ± 65 | **3,661 ± 85** | 1,076 (1,078) |
-| pilot | 2,512 | 4,039 | 3,785 ± 45 | **3,529 ± 99** | 943 (903) |
-| all evaluated | 9,010 | 4,189 | 3,665 ± 43 | **3,463 ± 84** | 1,003 (960) |
+| ATC transcripts | n | change |
+|---|---|---|
+| Heading, altitude, or speed instructions | 1,851 | **−17.6 %** |
+| All | 9,010 | +19.5 % |
 
-- **Horizontal prediction improves:** by 22 % over ADS-B only on controller transmissions, 34 % on heading, altitude or speed instructions, and 23 % on the 1,352 controller transmissions whose audio was outside the recognizers' training data.
-- **The gain depends on content:** about 5 % on handoffs. The 26 % on runway or ground transcripts does not show that runway or surface operations are understood, since the representation does not encode them; "visual two eight left" can be read as a left turn to heading 280.
-- **Outside the training region:** 28 % at Airport B against 12 % at Airport A, although both predictors have higher errors at Airport B, and traffic, content and recognizers differ between the airports.
-- **Limits:** the vertical score is worse than ADS-B only overall, though better on heading, altitude or speed instructions. The prediction is underdispersed: nominal 90 % intervals cover 0.81 of flown position coordinates (0.74 for ADS-B only), and 24 % of flown horizontal trajectories fall in the outer tenth of the rank distribution.
+The framework helps when a transcript contains an instruction it can represent. Over all transcripts, ADS-B only remains more accurate. The loss is largest for approach and landing clearances, which are outside the representation. An operational system should first determine whether a transcript is relevant to the target aircraft.
 
 The dataset belongs to a research collaboration and is not released; only aggregate results are reported.
 
 ### Cost
 
-One prediction with SBM sampling + CTP (one transmission, one aircraft, 72 trajectories, 12 Euler steps) takes a median 178 ms on a laptop CPU (Apple M4 Pro, four threads), about 93 % of it in the flow integration. 32 Heun steps take about 889 ms.
+On an Apple M4 Pro laptop GPU, interpreting one transcript and sampling 72 trajectories takes about 40 ms, without speech recognition.
 
 ### Interactive demo
 
-A [static version](https://alexzongo.com/demos/atc-traj/) runs in the browser with precomputed predictions, also embedded in the [project page](https://alexzongo.com/publication/atc-trajectory-prediction). The [`demo/`](demo/README.md) folder serves the models behind the same interface on your own machine, where you can also type your own transmissions:
+The [online demo](https://alexzongo.com/demos/atc-traj/) shows aircraft on one sector frequency, the transcribed advisories, the interpretations sampled by the SBM, and the predicted trajectories, all computed in advance with the models evaluated in the paper. Its source is in [`demo/prototype/`](demo/prototype/).
 
-- **Live sector:** a few held-out flights on one day, synthetic transmissions arriving on the shared frequency, recipient identification across the aircraft, a replay clock, and transmissions you type yourself (the second animation above).
+The rest of the [`demo/`](demo/README.md) folder serves the released models (first arXiv version) on your own machine, where you can also type your own transmissions:
+
+- **Live sector:** a few held-out flights on one day, synthetic transmissions arriving on the shared frequency, recipient identification across the aircraft, a replay clock, and transmissions you type yourself.
 - **Try a transmission:** edit a transcript word by word, lower a word's ASR confidence, and compare SBM sampling + CTP with SBM most probable + CTP, the semantic label, ADS-B only, the transcript-conditioned flow and the kinematic rule.
 - **Compare models:** two SBMs, CTPs or flow samplers side by side on one scale.
 
@@ -124,12 +111,14 @@ Managed with [uv](https://docs.astral.sh/uv/); `uv.lock` pins every dependency. 
 
 ```bash
 uv sync --all-extras          # .venv from the lock
-uv run pytest                 # 69 tests in seconds; the 3 demo tests need the demo bundle
+uv run pytest                 # in seconds; the 3 demo tests need the demo bundle
 ```
 
 PyTorch picks CUDA, then Apple MPS, then CPU; override with `--device`.
 
 ## Get the trained models
+
+> The released weights and dataset are those of the **first arXiv version** of the paper. The models of the current version are not released yet, so the released ones do not reproduce the tables above.
 
 The weights are release assets, not in git. The processed dataset is derived from OpenSky data, so it is shared only through a gated Hugging Face dataset: request access on its page first.
 
@@ -196,13 +185,13 @@ src/atc_forecast/
   data/         ADS-B to 1 Hz windows (resample, frames, Kalman), atoms, messages
   channel/      the heuristic recognition-error model and simulated word confidence
   models/       sbm.py, ctp.py, baselines.py (MDN, anchors, kinematic rule), prim.py
-  training/     sbm_v2.py, traj_v2.py, batches, W&B
+  training/     sbm_v2.py, traj_v2.py, joint_v2.py (one joint model, in development), batches, W&B
   evaluation/   compose_v2.py (test set), addressee_v2.py (frequencies), real_v2.py, metrics_v2.py
   collect/      OpenSky download, aircraft type database
   asr/          transcription of real audio (faster-whisper)
   app/          the v1 viewer
 demo/           web demo: model service (FastAPI), front end, bundle builder, Space packaging
-scripts/        run_v2.sh (the whole plan), artifacts.py (releases), diagnosis and inspection
+scripts/        server/ (training and evaluation of the current version), run_v2.sh (first arXiv version), artifacts.py (releases), diagnosis and inspection
 tests/
 ```
 
@@ -216,17 +205,16 @@ v1 modules (`models/stage1.py`, `models/stage2.py`, `data/windows.py`, `evaluati
 
 ## Citation
 
-The paper has been submitted to arXiv; its entry will be added here once it is announced. Until then, please cite the software (GitHub's **Cite this repository** button gives the same entry from `CITATION.cff`):
-
 ```bibtex
-@software{zongo2026atc,
-  author  = {Zongo, Alex and Petit, Mathurin and Brusset, Louis and Kam, Jordan and
-             Torun, Emir and McNaughton, Nathan and Bayen, Alexandre and
-             Ghazanfari, Mahyar and Wei, Peng},
-  title   = {Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription},
-  year    = {2026},
-  version = {0.1.0},
-  note    = {Software; paper submitted to arXiv}
+@article{zongo2026atc,
+  author        = {Zongo, Alex and Petit, Mathurin and Brusset, Louis and Kam, Jordan and
+                   Torun, Emir and Ghazanfari, Mahyar and Yoon, Seokbin and
+                   McNaughton, Nathan and Bayen, Alexandre and Wei, Peng},
+  title         = {Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription},
+  journal       = {arXiv preprint arXiv:2612.19422},
+  year          = {2026},
+  eprint        = {2612.19422},
+  archivePrefix = {arXiv}
 }
 ```
 

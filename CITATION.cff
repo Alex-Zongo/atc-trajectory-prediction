@@ -1,7 +1,6 @@
 cff-version: 1.2.0
 message: >-
-  The paper describing this work, with the same title, has been submitted to arXiv.
-  Until it is announced, please cite the software as below.
+  If you use this work, please cite the paper, arXiv:2612.19422 (https://arxiv.org/abs/2612.19422).
 title: "Generative Aircraft Trajectory Prediction with Flow Matching Conditioned on Air Traffic Control Transcription"
 type: software
 version: 0.1.0
@@ -27,11 +26,13 @@ authors:
     family-names: Kam
   - given-names: Emir
     family-names: Torun
+  - given-names: Mahyar
+    family-names: Ghazanfari
+  - given-names: Seokbin
+    family-names: Yoon
   - given-names: Nathan
     family-names: McNaughton
   - given-names: Alexandre
     family-names: Bayen
-  - given-names: Mahyar
-    family-names: Ghazanfari
   - given-names: Peng
     family-names: Wei

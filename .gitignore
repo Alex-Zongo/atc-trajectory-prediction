@@ -46,3 +46,7 @@ dist/
 # Demo bundle (derived from the gated dataset) and the assembled Space folder
 /demo/bundle/
 /demo/space/
+
+# Video recordings and training logs: large or machine-specific
+/video/
+/logs/
