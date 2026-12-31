@@ -340,7 +340,7 @@ def fig_conf(R, rng, n_boot):
                      "txt": round(-d, 1), "x_txt": -l + 0.5})
     m = ~exact
     d, l, h, n = paired(a[m], b[m], rng, n_boot)
-    gain.append({"label": f"top interpretation wrong ({n:,})", "n": n, "gain": -d, "lo": -h, "hi": -l, "y": 1,
+    gain.append({"label": f"most probable wrong ({n:,})", "n": n, "gain": -d, "lo": -h, "hi": -l, "y": 1,
                  "txt": round(-d, 1), "x_txt": -l + 0.5})
     return pd.DataFrame(rel), pd.DataFrame(gain)
 

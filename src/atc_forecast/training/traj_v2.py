@@ -32,7 +32,7 @@ from ..evaluation.metrics_v2 import coverage, positions_from_velocities, spread_
 from ..models.baselines import MDN, MDNConfig, kmeans_anchors, save_mdn
 from ..models.ctp import CTP, CTPConfig, save_ctp, seeded_noise
 from .common import pick_device
-from .data_v2 import MessageStore, WindowStore, ZPolicy, drop_confidence
+from .data_v2 import MessageStore, WindowStore, ZPolicy, drop_confidence, labelled_windows
 from .tracking import Tracker, add_args
 
 
@@ -71,6 +71,11 @@ class Batcher:
         if a.train_kinds:                          # e.g. ADS-B only on background windows
             keep = ws.meta["kind"].isin(a.train_kinds.split(",")).to_numpy()
             self.train, val = self.train[keep[self.train]], val[keep[val]]
+        if getattr(a, "label_frac", 1.0) < 1:      # scorer of the hidden-label runs (joint_v2.py)
+            if a.condition == "text":
+                raise SystemExit("--label-frac is for instruction-conditioned models")
+            lab = labelled_windows(ws, a.label_frac)
+            self.train, val = self.train[lab[self.train]], val[lab[val]]
         self.val = np.sort(np.random.default_rng(123).choice(val, min(a.eval_n, len(val)),
                                                               replace=False))
         if a.condition == "text":
@@ -192,6 +197,8 @@ def main():
                     help="comma list of window kinds to train and validate on (default all), "
                          "e.g. background for an ADS-B-only model at arbitrary times")
     ap.add_argument("--p-maintain", type=float, default=0.2)
+    ap.add_argument("--label-frac", type=float, default=1.0,
+                    help="train and validate on this share of the aircraft only (joint_v2.py)")
     ap.add_argument("--eval-every", type=int, default=5000)
     ap.add_argument("--eval-n", type=int, default=5000)
     ap.add_argument("--eval-samples", type=int, default=32)

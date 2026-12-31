@@ -124,6 +124,18 @@ class WindowStore:
         return b, idx
 
 
+def labelled_windows(ws, frac, seed=0):
+    """[N] bool: windows of the aircraft whose semantic labels a run may use. Labels are hidden by
+    aircraft (icao24), so no transcript of a hidden aircraft is labelled in any split. The sets
+    are nested: the aircraft labelled at 1 % are also labelled at 10 %."""
+    ac = ws.meta["icao24"].to_numpy()
+    if frac >= 1:
+        return np.ones(len(ac), bool)
+    u = np.unique(ac)
+    order = np.random.default_rng(seed).permutation(len(u))
+    return np.isin(ac, u[order[:max(1, round(frac * len(u)))]])
+
+
 def drop_confidence(b, p, rng):
     """Mark the recognizer confidence unavailable (kappa = -1) for a share p of the messages in a
     batch, every word of a message at once. Recorded speech often comes without word

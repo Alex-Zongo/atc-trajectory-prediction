@@ -204,6 +204,36 @@ Copy `runs/v3d/`, `results/v3d/` and `logs/r4/` back afterwards.
 
 The sampler stage compares, at matched cost, 6 Heun steps (11 network calls), 32 Euler steps and 12 Heun steps (23 calls) against 12 Euler steps from `eval`; 32 Heun steps (63 calls) is already in `eval`.
 
+## Journal version: joint model and hidden-label runs
+
+Code: `src/atc_forecast/training/joint_v2.py`, stages in `scripts/server/joint.sh`. No new data: it uses the final `data/v3`, and the timing test uses `runs/v3d/mdn_s0.pt`.
+
+| Run | What is trained | Labels |
+|---|---|---|
+| A | SBM and CTP with one shared history encoder | all |
+| B | SBM alone | `LABEL_FRAC` of the aircraft |
+| C | B + trajectory scores on the transcripts without labels | same as B |
+| D | B + one shared space for transcripts and trajectories | same as B |
+
+The timing test comes first, with nothing else running on the GPU:
+
+```bash
+mkdir -p logs/joint
+bash scripts/server/joint.sh timing 2>&1 | tee logs/joint/timing.log | grep TIMING
+```
+
+Then B at two label shares, to see whether hiding labels hurts at all:
+
+```bash
+( LABEL_FRAC=0.1  bash scripts/server/joint.sh b ) > logs/joint/b_0.1.log  2>&1 &
+( LABEL_FRAC=0.01 bash scripts/server/joint.sh b ) > logs/joint/b_0.01.log 2>&1 &
+wait
+```
+
+Continue with the share where B clearly loses accuracy (`export LABEL_FRAC=...`): `scorer`, `alpha`, then `ALPHA=<value> ... c`, then `d` and `compare`. Run A is independent: `a`, then `eval_a`.
+
+The scorer of run C is trained on the labelled aircraft only. A scorer trained on every label would reveal the hidden ones, and the code refuses it.
+
 ## Training and evaluation seeds
 
 Each model is trained once. The arXiv instruction-conditioned and ADS-B-only CTPs had stopped improving by 40k of 60k steps, so they keep 60k. The SBM and the transcript-conditioned CTP were still improving slowly when they stopped, so they now get 60k + 20k and 100k steps. Override with `SBM_CS_STEPS`, `SBM_HO_STEPS`, `CTP_STEPS` and `TEXT_STEPS`.
