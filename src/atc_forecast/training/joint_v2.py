@@ -194,7 +194,7 @@ def main():
     ap.add_argument("--score-alpha", type=float, default=0.2)
     ap.add_argument("--score-k", type=int, default=16)
     ap.add_argument("--align-weight", type=float, default=0.0)
-    ap.add_argument("--extra-start", type=int, default=5000,
+    ap.add_argument("--extra-start", type=int, default=500,
                     help="step at which the trajectory scores or the matching start")
     ap.add_argument("--extra-batch", type=int, default=256, help="unlabelled transcripts per step")
     ap.add_argument("--pick-alpha", metavar="SBM.pt", help="print the best alpha and stop")
@@ -233,6 +233,9 @@ def main():
     w, w_un = ms.weights(tr), ms.weights(un) if len(un) else None
     val = np.sort(np.random.default_rng(123).choice(va, min(a.eval_n, len(va)), replace=False,
                                                     p=ms.weights(va)))
+    if (score or align) and not a.time_test and a.extra_start >= a.eval_every:
+        raise SystemExit("--extra-start must come before the first validation (--eval-every): otherwise "
+                         "a checkpoint that never saw the extra loss can be kept")
     mdn = None
     if a.scorer:
         mdn, ck = load_mdn(a.scorer, device)
@@ -330,7 +333,7 @@ def main():
         return
 
     state_path = out.with_name(out.name + ".resume.pt")
-    best, best_state, t0, start = float("inf"), None, time.time(), 1
+    best, best_state, best_step, t0, start = float("inf"), None, 0, time.time(), 1
     if a.resume and state_path.exists():
         st = torch.load(state_path, map_location=device, weights_only=False)
         for k, m in (("model", model), ("ema", ema), ("opt", opt), ("sched", sched)):
@@ -339,7 +342,10 @@ def main():
         if both:
             batcher.rng.bit_generator.state = st["traj_rng"]
         torch.set_rng_state(st["torch_rng"].cpu())
+        if st.get("steps", a.steps) != a.steps:
+            raise SystemExit(f"{state_path} belongs to a run of {st['steps']} steps: use another --out")
         best, best_state, start = st["best"], st["best_state"], st["step"] + 1
+        best_step = st.get("best_step", 0)
         t0 -= st["seconds"]
         print(f"resumed at step {st['step']}", flush=True)
     log = open(out.with_name(out.name + ".log.jsonl"), "a" if start > 1 else "w")
@@ -363,18 +369,20 @@ def main():
             print(json.dumps({k: round(v, 4) for k, v in rec.items()}), flush=True)
             tracker.log({f"val/{k}": v for k, v in sc.items()}, step)
             if sc["select"] < best:
-                best, best_state = sc["select"], copy.deepcopy(ema.state_dict())
+                best, best_state, best_step = sc["select"], copy.deepcopy(ema.state_dict()), step
             tmp = state_path.with_suffix(".tmp")
             torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(),
                         "sched": sched.state_dict(), "rng": rng.bit_generator.state,
                         "traj_rng": batcher.rng.bit_generator.state if both else None,
                         "torch_rng": torch.get_rng_state(), "best": best, "best_state": best_state,
+                        "best_step": best_step, "steps": a.steps,
                         "step": step, "seconds": time.time() - t0}, tmp)
             tmp.replace(state_path)
     ema.load_state_dict(best_state)
     temps = sbm_v2.fit_temperatures(ema.sbm, ms, val, device)
     sc = validate()
-    extra = {"args": vars(a), "val": sc}
+    extra = {"args": vars(a), "val": sc, "best_step": best_step}
+    print(f"kept step {best_step} of {a.steps}", flush=True)
     save_sbm(ema.sbm, f"{out}_sbm.pt", {**extra, "temperatures": temps, "vocab": ms.vocab,
                                         "mix": ms.mix, "addressed_prior": ms.addressed_share})
     if both:

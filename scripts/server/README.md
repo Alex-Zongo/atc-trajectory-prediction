@@ -222,15 +222,16 @@ mkdir -p logs/joint
 bash scripts/server/joint.sh timing 2>&1 | tee logs/joint/timing.log | grep TIMING
 ```
 
-Then B at two label shares, to see whether hiding labels hurts at all:
+The first B runs (60,000 steps, checked every 5,000) showed two things. B loses accuracy with labels of 10 % of the aircraft, and far too much with 1 %, so the runs use 10 %. With so few labels the SBM also starts to overfit after about 5,000 steps, and the checkpoint kept for D dated from before its matching loss had started. B, C and D therefore run for 20,000 steps with a check every 1,000, and the extra losses start at step 500 (`HL_STEPS`, `HL_EVERY`, `HL_START`). The code refuses an extra loss that starts after the first check.
 
 ```bash
-( LABEL_FRAC=0.1  bash scripts/server/joint.sh b ) > logs/joint/b_0.1.log  2>&1 &
-( LABEL_FRAC=0.01 bash scripts/server/joint.sh b ) > logs/joint/b_0.01.log 2>&1 &
-wait
+J="bash scripts/server/joint.sh"; export LABEL_FRAC=0.1 ALPHA=0.1
+( $J b && $J d ) > logs/joint/bd_short.log 2>&1 &
+$J c > logs/joint/c_short.log 2>&1 &
+wait; $J compare
 ```
 
-Continue with the share where B clearly loses accuracy (`export LABEL_FRAC=...`): `scorer`, `alpha`, then `ALPHA=<value> ... c`, then `d` and `compare`. Run A is independent: `a`, then `eval_a`.
+`scorer` and `alpha` come before `c` when `LABEL_FRAC` changes. `SEED` sets the training seed and is part of the file names. Run A is independent: `a`, then `eval_a`.
 
 The scorer of run C is trained on the labelled aircraft only. A scorer trained on every label would reveal the hidden ones, and the code refuses it.
 
